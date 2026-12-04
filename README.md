@@ -8,8 +8,8 @@ bahasa biasa, lalu AI Agent memecahnya menjadi beberapa langkah, memanggil tool
 (query database, hitung logistik, kirim notifikasi), dan menghasilkan laporan +
 draf Purchase Order.
 
-> **Status dokumen ini:** panduan setup sampai **Fase 2 (Database)**.
-> Akan diperbarui tiap fase baru selesai (backend, agent, frontend, dst).
+> **Status dokumen ini:** panduan setup sampai **Fase 3 (Backend API)**.
+> Diperbarui tiap fase baru selesai.
 
 ---
 
@@ -28,11 +28,10 @@ draf Purchase Order.
 
 - **Python 3.11+** — cek: `python --version`
 - **Git** — cek: `git --version`
-- **Node.js 20+** — baru dipakai untuk frontend (Fase 8), boleh dipasang nanti
-- (Opsional) **DB Browser for SQLite** — melihat isi database secara visual: https://sqlitebrowser.org
+- **Node.js 20+** — untuk frontend (Fase 8), boleh dipasang nanti
+- (Opsional) **DB Browser for SQLite** — https://sqlitebrowser.org
 
 ---
-
 ## Struktur folder (saat ini)
 
 ```
@@ -41,105 +40,111 @@ SupplyChainOps/
 ├── .gitignore
 └── backend/
     ├── venv/                 <- virtual environment (TIDAK di-commit)
-    ├── requirements.txt      <- daftar paket Python
-    ├── database.py           <- koneksi & setup database
+    ├── .env                  <- API key (TIDAK di-commit) [Fase 5]
+    ├── requirements.txt
+    ├── database.py           <- koneksi, session, get_db
     ├── models.py             <- definisi 5 tabel
     ├── seed.py               <- isi data contoh
-    ├── check.py              <- verifikasi data (opsional)
-    └── supplychainops.db     <- file database (TIDAK di-commit, dibuat oleh seed.py)
+    ├── check.py              <- verifikasi data
+    ├── main.py               <- server FastAPI + endpoint
+    ├── tools.py              <- 4 tools yang dipakai agent
+    ├── test_tools.py         <- uji manual tools
+    └── supplychainops.db     <- database (TIDAK di-commit)
 ```
+
+## Tools (Fase 4)
+
+| Tool | Fungsi |
+|------|--------|
+| `query_inventory` | Ambil data stok per gudang (bisa filter low-stock) |
+| `get_sales_average` | Rata-rata penjualan harian N hari terakhir |
+| `calculate_restock` | Hitung safety stock, reorder point, qty pesan (deterministik) |
+| `create_purchase_order` | Susun draf Purchase Order |
 
 ---
 
-## Cara menjalankan
+## Cara menjalankan 
 
 ### 1. Clone repo
-
 ```bash
 git clone <URL_REPO_GITHUB>
 cd SupplyChainOps/backend
 ```
 
-### 2. Buat virtual environment
-
+### 2. Buat & aktifkan virtual environment
 ```bash
 python -m venv venv
 ```
+**Windows:** `venv\Scripts\activate`  |  **Mac/Linux:** `source venv/bin/activate`
 
-### 3. Aktifkan virtual environment
+> **Catatan Windows:** jika `python` terasa "salah sasaran" (lihat Troubleshooting),
+> gunakan `.\venv\Scripts\python.exe` sebagai ganti `python`.
 
-**Windows (PowerShell):**
-```powershell
-venv\Scripts\activate
-```
-**Mac / Linux:**
-```bash
-source venv/bin/activate
-```
-
-Berhasil kalau ada tulisan `(venv)` di depan baris terminal.
-
-> **Catatan Windows:** jika perintah `python` terasa "salah sasaran"
-> (lihat Troubleshooting), gunakan `.\venv\Scripts\python.exe` sebagai ganti `python`.
-
-### 4. Install paket
-
+### 3. Install paket
 ```bash
 pip install -r requirements.txt
 ```
 
-### 5. Isi database dengan data contoh
-
+### 4. Isi database
 ```bash
 python seed.py
 ```
-Output yang diharapkan:
-```
-Seed selesai: 2 supplier, 5 produk, 7 baris stok, data penjualan 40 hari.
-```
+Output: `Seed selesai: 2 supplier, 5 produk, 7 baris stok, data penjualan 40 hari.`
 
-### 6. Verifikasi (opsional)
-
+### 5. Verifikasi data (opsional)
 ```bash
 python check.py
 ```
-Output: daftar 4 barang di bawah stok minimum (3 di Surabaya, 1 di Jakarta).
+
+### 6. Jalankan server API
+```bash
+python -m uvicorn main:app --reload
+```
+Lalu buka di browser:
+- http://localhost:8000/health — cek server hidup
+- http://localhost:8000/inventory/low-stock — daftar barang di bawah minimum
+- http://localhost:8000/docs — dokumentasi API interaktif (Swagger)
+
+Hentikan server dengan `Ctrl + C`.
+
+---
+
+## Daftar Endpoint
+
+| Method | Path | Fungsi |
+|--------|------|--------|
+| GET | `/health` | Cek status server |
+| GET | `/products` | Daftar semua produk |
+| GET | `/inventory/low-stock` | Barang dengan stok di bawah minimum |
 
 ---
 
 ## Troubleshooting
 
-### `ModuleNotFoundError: No module named 'sqlalchemy'` padahal sudah di-install
-
-Penyebab: perintah `python` menjalankan Python global, bukan Python di dalam `venv`.
-
-**Cek interpreter yang dipakai:**
+### `ModuleNotFoundError` padahal sudah di-install
+`python`/`pip` menunjuk ke Python global, bukan venv. Gunakan Python venv eksplisit:
 ```powershell
-python -c "import sys; print(sys.executable)"
+.\venv\Scripts\python.exe -m pip install --ignore-installed -r requirements.txt
+.\venv\Scripts\python.exe -m uvicorn main:app --reload
 ```
-Kalau path-nya bukan `...\backend\venv\...`, gunakan Python venv secara eksplisit:
-```powershell
-.\venv\Scripts\python.exe -m pip install -r requirements.txt
-.\venv\Scripts\python.exe seed.py
-```
+Cek interpreter: `python -c "import sys; print(sys.executable)"`
 
 ### `venv\Scripts\activate` ditolak (execution policy)
-
 ```powershell
 Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 ```
 
 ---
 
-## Catatan penting
+## Catatan penting untuk tim
 
-- **Jangan commit** folder `venv/` dan file `*.db` (sudah diatur di `.gitignore`).
-  Tiap anggota membuat venv & database sendiri (jalankan `seed.py`).
-- **Kalau menambah paket baru**, perbarui daftar paket lalu commit:
+- **Jangan commit** `venv/` dan `*.db` (sudah diatur di `.gitignore`).
+  Tiap anggota buat venv & database sendiri (jalankan `seed.py`).
+- **Kalau menambah paket baru**, perbarui daftar lalu commit:
   ```bash
   pip freeze > requirements.txt
   ```
-- **Jangan commit API key.** Nanti (Fase 5) key disimpan di `.env` yang sudah di-ignore.
+- **Jangan commit API key.** Nanti (Fase 5) disimpan di `.env` yang sudah di-ignore.
 
 ---
 
@@ -148,8 +153,8 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 - [x] Fase 0 — Setup alat (Python, Git, Node)
 - [x] Fase 1 — Struktur proyek & repo
 - [x] Fase 2 — Database (models, seed, verifikasi)
-- [ ] Fase 3 — Backend FastAPI + endpoint `/health`
-- [ ] Fase 4 — Tools (DB query, calculator, notification)
+- [x] Fase 3 — Backend FastAPI + endpoint `/health`
+- [x] Fase 4 — Tools (DB query, calculator, notification)
 - [ ] Fase 5 — Integrasi LLM + tool calling
 - [ ] Fase 6 — Harness + Agent loop (ReAct)
 - [ ] Fase 7 — Endpoint `/run-task` + trace

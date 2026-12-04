@@ -51,7 +51,7 @@ SupplyChainOps/
 
 ---
 
-## Cara menjalankan (dari nol)
+## Cara menjalankan
 
 ### 1. Clone repo
 
@@ -131,7 +131,7 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 
 ---
 
-## Catatan penting untuk tim
+## Catatan penting
 
 - **Jangan commit** folder `venv/` dan file `*.db` (sudah diatur di `.gitignore`).
   Tiap anggota membuat venv & database sendiri (jalankan `seed.py`).

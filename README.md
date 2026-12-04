@@ -52,7 +52,13 @@ SupplyChainOps/
     ├── test_tools.py         <- uji manual tools
     ├── llm.py                <- koneksi Gemini (ask, ask_json)
     ├── test_llm.py           <- uji koneksi LLM
+    ├── agent.py              <- ReAct agent loop + harness
+    ├── test_agent.py         <- uji agent end-to-end
     └── supplychainops.db     <- database (TIDAK di-commit)
+└── frontend/                 <- aplikasi Next.js
+    ├── app/page.tsx          <- halaman utama (dashboard + playground + trace)
+    ├── package.json
+    └── ...
 ```
 
 ## Tools (Fase 4)
@@ -116,9 +122,11 @@ Hentikan server dengan `Ctrl + C`.
 
 | Method | Path | Fungsi |
 |--------|------|--------|
-| GET | `/health` | Cek status server |
-| GET | `/products` | Daftar semua produk |
-| GET | `/inventory/low-stock` | Barang dengan stok di bawah minimum |
+| GET  | `/health` | Cek status server |
+| GET  | `/products` | Daftar semua produk |
+| GET  | `/inventory/low-stock` | Barang di bawah stok minimum |
+| POST | `/run-task` | Jalankan agent (body: `{"command": "..."}`) |
+| GET  | `/logs` | Jejak eksekusi agent terbaru |
 
 ---
 
@@ -159,8 +167,8 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 - [x] Fase 3 — Backend FastAPI + endpoint `/health`
 - [x] Fase 4 — Tools (DB query, calculator, notification)
 - [x] Fase 5 — Integrasi LLM + tool calling
-- [ ] Fase 6 — Harness + Agent loop (ReAct)
-- [ ] Fase 7 — Endpoint `/run-task` + trace
+- [x] Fase 6 — Harness + Agent loop (ReAct)
+- [x] Fase 7 — Endpoint `/run-task` + trace
 - [ ] Fase 8 — Frontend (Next.js dashboard)
 - [ ] Fase 9 — Pengujian + Docker
 - [ ] Fase 10 — Deploy + finalisasi laporan

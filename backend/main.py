@@ -1,60 +1,79 @@
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
+from pydantic import BaseModel
 
 from database import get_db
+from agent import run_agent
 import models
 
 app = FastAPI(title="SupplyChainOps API")
 
-# Izinkan frontend (Next.js di port 3000) mengakses API ini nanti
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=["http://localhost:3000"],   # frontend Next.js nanti
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-# --- Endpoint 1: cek server hidup ---
+# ---------- Model request untuk /run-task ----------
+class TaskRequest(BaseModel):
+    command: str
+
+
+# ---------- Endpoint dasar ----------
+@app.get("/")
+def root():
+    return {"message": "SupplyChainOps API aktif. Buka /docs untuk dokumentasi."}
+
+
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "SupplyChainOps API"}
 
 
-# --- Endpoint 2: daftar semua produk ---
 @app.get("/products")
 def list_products(db: Session = Depends(get_db)):
     products = db.query(models.Product).all()
     return [
-        {
-            "id": p.id,
-            "sku": p.sku,
-            "name": p.name,
-            "price": p.price,
-            "supplier": p.supplier.name if p.supplier else None,
-        }
+        {"id": p.id, "sku": p.sku, "name": p.name, "price": p.price,
+         "supplier": p.supplier.name if p.supplier else None}
         for p in products
     ]
 
 
-# --- Endpoint 3: barang di bawah stok minimum ---
 @app.get("/inventory/low-stock")
 def low_stock(db: Session = Depends(get_db)):
-    rows = (
-        db.query(models.Inventory, models.Product)
-        .join(models.Product)
-        .filter(models.Inventory.current_stock < models.Inventory.min_stock)
-        .all()
-    )
+    rows = (db.query(models.Inventory, models.Product)
+            .join(models.Product)
+            .filter(models.Inventory.current_stock < models.Inventory.min_stock)
+            .all())
     return [
-        {
-            "warehouse": inv.warehouse,
-            "sku": prod.sku,
-            "name": prod.name,
-            "current_stock": inv.current_stock,
-            "min_stock": inv.min_stock,
-        }
+        {"warehouse": inv.warehouse, "sku": prod.sku, "name": prod.name,
+         "current_stock": inv.current_stock, "min_stock": inv.min_stock}
         for inv, prod in rows
+    ]
+
+
+# ---------- Endpoint AGENT (inti Fase 7) ----------
+@app.post("/run-task")
+def run_task(req: TaskRequest):
+    """Jalankan agent untuk satu perintah operasional."""
+    result = run_agent(req.command)
+    return result
+
+
+@app.get("/logs")
+def get_logs(limit: int = 50, db: Session = Depends(get_db)):
+    """Ambil jejak eksekusi terbaru dari tabel execution_logs."""
+    logs = (db.query(models.ExecutionLog)
+            .order_by(models.ExecutionLog.id.desc())
+            .limit(limit).all())
+    return [
+        {"id": l.id, "task": l.task, "step_no": l.step_no,
+         "tool_name": l.tool_name, "input": l.input_json,
+         "output": l.output_json, "created_at": str(l.created_at)}
+        for l in logs
     ]

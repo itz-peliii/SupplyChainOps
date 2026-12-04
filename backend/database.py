@@ -12,3 +12,11 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 # "Base" = kelas induk; semua tabel kita nanti mewarisi dari sini
 Base = declarative_base()
+
+# Dipakai FastAPI: beri satu session per request, lalu tutup otomatis
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()

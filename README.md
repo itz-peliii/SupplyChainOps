@@ -32,6 +32,7 @@ draf Purchase Order.
 - (Opsional) **DB Browser for SQLite** — https://sqlitebrowser.org
 
 ---
+
 ## Struktur folder (saat ini)
 
 ```
@@ -39,16 +40,18 @@ SupplyChainOps/
 ├── README.md
 ├── .gitignore
 └── backend/
-    ├── venv/                 <- virtual environment (TIDAK di-commit)
-    ├── .env                  <- API key (TIDAK di-commit) [Fase 5]
+    ├── venv/                 <- (TIDAK di-commit)
+    ├── .env                  <- API key (TIDAK di-commit)
+    ├── .env.example          <- template env (di-commit)
     ├── requirements.txt
     ├── database.py           <- koneksi, session, get_db
     ├── models.py             <- definisi 5 tabel
-    ├── seed.py               <- isi data contoh
-    ├── check.py              <- verifikasi data
+    ├── seed.py / check.py    <- isi & verifikasi data
     ├── main.py               <- server FastAPI + endpoint
     ├── tools.py              <- 4 tools yang dipakai agent
     ├── test_tools.py         <- uji manual tools
+    ├── llm.py                <- koneksi Gemini (ask, ask_json)
+    ├── test_llm.py           <- uji koneksi LLM
     └── supplychainops.db     <- database (TIDAK di-commit)
 ```
 
@@ -155,7 +158,7 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 - [x] Fase 2 — Database (models, seed, verifikasi)
 - [x] Fase 3 — Backend FastAPI + endpoint `/health`
 - [x] Fase 4 — Tools (DB query, calculator, notification)
-- [ ] Fase 5 — Integrasi LLM + tool calling
+- [x] Fase 5 — Integrasi LLM + tool calling
 - [ ] Fase 6 — Harness + Agent loop (ReAct)
 - [ ] Fase 7 — Endpoint `/run-task` + trace
 - [ ] Fase 8 — Frontend (Next.js dashboard)

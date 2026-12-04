@@ -5,11 +5,8 @@
 SupplyChainOps adalah aplikasi web yang membantu manajer gudang mengotomatiskan
 pemantauan stok dan perencanaan pengadaan. Pengguna memberi satu perintah dalam
 bahasa biasa, lalu AI Agent memecahnya menjadi beberapa langkah, memanggil tool
-(query database, hitung logistik, kirim notifikasi), dan menghasilkan laporan +
-draf Purchase Order.
-
-> **Status dokumen ini:** panduan setup sampai **Fase 3 (Backend API)**.
-> Diperbarui tiap fase baru selesai.
+(query database, hitung logistik, buat Purchase Order), dan menghasilkan jawaban +
+draf PO beserta jejak langkahnya.
 
 ---
 
@@ -17,51 +14,62 @@ draf Purchase Order.
 
 | Komponen | Peran |
 |----------|-------|
-| **LLM**     | Mengambil keputusan: tool mana yang dipanggil + argumennya |
-| **Harness** | Mengatur loop eksekusi, batas iterasi, error handling, pencatatan jejak |
-| **Agent**   | Pelaksana multi-langkah (Reason -> Act -> Observe) |
-| **Tools**   | Database Query, Calculator (restock), Notification/Webhook |
+| **LLM**     | Mengambil keputusan: tool mana yang dipanggil + argumennya (Gemini) |
+| **Harness** | Mengatur loop eksekusi, batas iterasi, retry, error handling, pencatatan jejak |
+| **Agent**   | Pelaksana multi-langkah (Reason → Act → Observe) |
+| **Tools**   | Database Query, Calculator (restock), Purchase Order |
+
+## Teknologi
+
+- **Frontend:** Next.js (React, TypeScript) + Tailwind CSS
+- **Backend:** Python + FastAPI + Uvicorn
+- **AI/LLM:** Google Gemini (via `google-genai`), tool-calling berbasis JSON terstruktur
+- **Database:** SQLite + SQLAlchemy ORM
+- **Testing:** pytest
 
 ---
 
 ## Prasyarat (install sekali di tiap laptop)
 
 - **Python 3.11+** — cek: `python --version`
+- **Node.js 20+** — cek: `node -v`
 - **Git** — cek: `git --version`
-- **Node.js 20+** — untuk frontend (Fase 8), boleh dipasang nanti
+- **API key Gemini** (gratis) — https://aistudio.google.com/apikey
 - (Opsional) **DB Browser for SQLite** — https://sqlitebrowser.org
 
 ---
 
-## Struktur folder (saat ini)
+## Struktur folder
 
-```
+````
 SupplyChainOps/
 ├── README.md
 ├── .gitignore
-└── backend/
-    ├── venv/                 <- (TIDAK di-commit)
-    ├── .env                  <- API key (TIDAK di-commit)
-    ├── .env.example          <- template env (di-commit)
-    ├── requirements.txt
-    ├── database.py           <- koneksi, session, get_db
-    ├── models.py             <- definisi 5 tabel
-    ├── seed.py / check.py    <- isi & verifikasi data
-    ├── main.py               <- server FastAPI + endpoint
-    ├── tools.py              <- 4 tools yang dipakai agent
-    ├── test_tools.py         <- uji manual tools
-    ├── llm.py                <- koneksi Gemini (ask, ask_json)
-    ├── test_llm.py           <- uji koneksi LLM
-    ├── agent.py              <- ReAct agent loop + harness
-    ├── test_agent.py         <- uji agent end-to-end
-    └── supplychainops.db     <- database (TIDAK di-commit)
-└── frontend/                 <- aplikasi Next.js
-    ├── app/page.tsx          <- halaman utama (dashboard + playground + trace)
+├── backend/
+│   ├── venv/                 # (TIDAK di-commit)
+│   ├── .env                  # API key (TIDAK di-commit)
+│   ├── .env.example          # template env (di-commit)
+│   ├── requirements.txt
+│   ├── database.py           # koneksi, session, get_db
+│   ├── models.py             # definisi 5 tabel
+│   ├── seed.py               # isi data contoh
+│   ├── check.py              # verifikasi data
+│   ├── main.py               # server FastAPI + endpoint
+│   ├── tools.py              # 4 tools yang dipakai agent
+│   ├── llm.py                # koneksi Gemini (ask, ask_json) + retry
+│   ├── agent.py              # ReAct agent loop + harness
+│   ├── demo_tools.py         # demo manual tools
+│   ├── demo_llm.py           # demo koneksi LLM
+│   ├── demo_agent.py         # demo agent end-to-end
+│   ├── test_calculate.py     # unit test pytest (calculate_restock)
+│   └── supplychainops.db     # database (TIDAK di-commit)
+└── frontend/                 # aplikasi Next.js
+    ├── app/page.tsx          # halaman utama (Dashboard, Agent, Trace)
     ├── package.json
     └── ...
-```
+````
 
-## Tools (Fase 4)
+## Tools
 
 | Tool | Fungsi |
 |------|--------|
@@ -74,47 +82,50 @@ SupplyChainOps/
 
 ## Cara menjalankan 
 
-### 1. Clone repo
-```bash
+### A. Backend
+
+````bash
 git clone <URL_REPO_GITHUB>
 cd SupplyChainOps/backend
-```
-
-### 2. Buat & aktifkan virtual environment
-```bash
 python -m venv venv
-```
-**Windows:** `venv\Scripts\activate`  |  **Mac/Linux:** `source venv/bin/activate`
+````
+Aktifkan venv — **Windows:** `venv\Scripts\activate` | **Mac/Linux:** `source venv/bin/activate`
 
 > **Catatan Windows:** jika `python` terasa "salah sasaran" (lihat Troubleshooting),
-> gunakan `.\venv\Scripts\python.exe` sebagai ganti `python`.
+> pakai `.\venv\Scripts\python.exe` sebagai ganti `python`.
 
-### 3. Install paket
-```bash
+````bash
 pip install -r requirements.txt
-```
+````
 
-### 4. Isi database
-```bash
+Buat file `backend/.env` (lihat `.env.example`), isi key milikmu:
+````
+GEMINI_API_KEY=xxx_key_kamu_xxx
+GEMINI_MODEL=gemini-3.5-flash-lite
+````
+
+Isi database lalu jalankan server:
+````bash
 python seed.py
-```
-Output: `Seed selesai: 2 supplier, 5 produk, 7 baris stok, data penjualan 40 hari.`
-
-### 5. Verifikasi data (opsional)
-```bash
-python check.py
-```
-
-### 6. Jalankan server API
-```bash
 python -m uvicorn main:app --reload
-```
-Lalu buka di browser:
-- http://localhost:8000/health — cek server hidup
-- http://localhost:8000/inventory/low-stock — daftar barang di bawah minimum
-- http://localhost:8000/docs — dokumentasi API interaktif (Swagger)
+````
+Cek: http://localhost:8000/docs (dokumentasi API interaktif). Hentikan dengan `Ctrl + C`.
 
-Hentikan server dengan `Ctrl + C`.
+### B. Frontend (terminal terpisah)
+
+````bash
+cd frontend
+npm install
+````
+Buat file `frontend/.env.local`:
+````
+NEXT_PUBLIC_API_URL=http://localhost:8000
+````
+Jalankan:
+````bash
+npm run dev
+````
+Buka http://localhost:3000 (backend harus nyala di :8000).
 
 ---
 
@@ -130,32 +141,58 @@ Hentikan server dengan `Ctrl + C`.
 
 ---
 
-## Troubleshooting
+## Pengujian
 
-### `ModuleNotFoundError` padahal sudah di-install
-`python`/`pip` menunjuk ke Python global, bukan venv. Gunakan Python venv eksplisit:
-```powershell
-.\venv\Scripts\python.exe -m pip install --ignore-installed -r requirements.txt
-.\venv\Scripts\python.exe -m uvicorn main:app --reload
-```
-Cek interpreter: `python -c "import sys; print(sys.executable)"`
+Unit test (dari folder `backend/`, venv aktif):
+````bash
+python -m pytest -v
+````
+Menguji `calculate_restock` (deterministik). Harusnya **4 passed**.
 
-### `venv\Scripts\activate` ditolak (execution policy)
-```powershell
-Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
-```
+> Catatan: hanya file `test_*.py` yang dijalankan pytest. File `demo_*.py` adalah
+> skrip coba-coba manual, jalankan dengan `python demo_agent.py`.
 
 ---
 
-## Catatan penting untuk tim
+## Troubleshooting
 
-- **Jangan commit** `venv/` dan `*.db` (sudah diatur di `.gitignore`).
-  Tiap anggota buat venv & database sendiri (jalankan `seed.py`).
-- **Kalau menambah paket baru**, perbarui daftar lalu commit:
-  ```bash
+### `ModuleNotFoundError` padahal sudah di-install
+`python`/`pip` menunjuk ke Python global, bukan venv. Pakai Python venv eksplisit:
+````powershell
+.\venv\Scripts\python.exe -m pip install --ignore-installed -r requirements.txt
+.\venv\Scripts\python.exe -m uvicorn main:app --reload
+````
+Cek interpreter: `python -c "import sys; print(sys.executable)"`
+
+### `venv\Scripts\activate` ditolak (execution policy)
+````powershell
+Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
+````
+
+### Error `404 model ... no longer available`
+Nama model Gemini sudah usang. Ganti `GEMINI_MODEL` di `.env` dengan model terbaru
+(lihat daftar via skrip `list_models.py`).
+
+### Error `503 UNAVAILABLE` saat agent jalan
+Server Gemini sedang sibuk; sistem sudah otomatis retry. Jalankan ulang bila perlu.
+
+### Frontend tidak ikut ter-commit
+`create-next-app` kadang membuat repo Git terpisah di dalam `frontend/`. Hapus agar ikut repo utama:
+````powershell
+Remove-Item -Recurse -Force frontend\.git
+````
+
+---
+
+## Catatan penting
+
+- **Jangan commit** `venv/`, `*.db`, `.env`, `node_modules/` (sudah diatur di `.gitignore`).
+  Tiap anggota buat venv, `.env`, dan database sendiri (jalankan `seed.py`).
+- **Kalau menambah paket Python**, perbarui daftar lalu commit:
+  ````bash
   pip freeze > requirements.txt
-  ```
-- **Jangan commit API key.** Nanti (Fase 5) disimpan di `.env` yang sudah di-ignore.
+  ````
+- **Jangan commit API key.** Key ada di `.env` (sudah di-ignore); template-nya di `.env.example`.
 
 ---
 
@@ -165,10 +202,12 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 - [x] Fase 1 — Struktur proyek & repo
 - [x] Fase 2 — Database (models, seed, verifikasi)
 - [x] Fase 3 — Backend FastAPI + endpoint `/health`
-- [x] Fase 4 — Tools (DB query, calculator, notification)
-- [x] Fase 5 — Integrasi LLM + tool calling
+- [x] Fase 4 — Tools (DB query, calculator, purchase order)
+- [x] Fase 5 — Integrasi LLM + konfigurasi model
 - [x] Fase 6 — Harness + Agent loop (ReAct)
 - [x] Fase 7 — Endpoint `/run-task` + trace
-- [ ] Fase 8 — Frontend (Next.js dashboard)
-- [ ] Fase 9 — Pengujian + Docker
-- [ ] Fase 10 — Deploy + finalisasi laporan
+- [x] Fase 8 — Frontend Next.js (Dashboard, Agent, Trace)
+- [x] Fase 9 — Pengujian (unit test pytest)
+- [ ] Fase 10 — Docker + deploy + finalisasi laporan
+````
+````

@@ -1,287 +1,180 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-type POItem = { sku: string; name: string; qty: number };
-type PurchaseOrder = {
-  po_number: string; supplier: string; created_at: string;
-  items: POItem[]; total_qty: number; status: string;
-};
-type TraceStep = {
-  step: number; thought: string; action: string;
-  action_input?: unknown; observation?: unknown; output?: unknown;
-};
-type AgentResult = { answer: string; purchase_orders: PurchaseOrder[]; trace: TraceStep[] };
-type LowStock = { warehouse: string; sku: string; name: string; current_stock: number; min_stock: number };
+type Inv = { sku: string; name: string; warehouse: string; current_stock: number; min_stock: number; supplier: string };
 type Product = { id: number; sku: string; name: string; price: number; supplier: string | null };
-type TabId = "dashboard" | "agent" | "trace";
 
-const EXAMPLES = [
-  "Analisis stok di bawah minimum di gudang Surabaya, hitung restock dari rata-rata penjualan 30 hari, lalu buat draf Purchase Order.",
-  "Cek barang yang menipis di gudang Jakarta dan hitung jumlah restock-nya.",
-  "Tampilkan semua barang yang stoknya di bawah minimum.",
-];
-
-export default function Home() {
-  const [tab, setTab] = useState<TabId>("dashboard");
-  const [command, setCommand] = useState(EXAMPLES[0]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [result, setResult] = useState<AgentResult | null>(null);
-  const [lowStock, setLowStock] = useState<LowStock[]>([]);
+export default function Dashboard() {
+  const [inventory, setInventory] = useState<Inv[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
-  const [online, setOnline] = useState<boolean | null>(null);
+  const [wh, setWh] = useState("all");
+  const [q, setQ] = useState("");
 
   useEffect(() => {
-    fetch(`${API}/health`).then((r) => setOnline(r.ok)).catch(() => setOnline(false));
-    fetch(`${API}/inventory/low-stock`).then((r) => r.json()).then(setLowStock).catch(() => {});
+    fetch(`${API}/inventory`).then((r) => r.json()).then(setInventory).catch(() => {});
     fetch(`${API}/products`).then((r) => r.json()).then(setProducts).catch(() => {});
   }, []);
 
-  async function runAgent() {
-    setLoading(true); setError(""); setResult(null);
-    try {
-      const res = await fetch(`${API}/run-task`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ command }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setResult(await res.json());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Terjadi kesalahan");
-    } finally {
-      setLoading(false);
-    }
-  }
+  const low = inventory.filter((i) => i.current_stock < i.min_stock);
+  const suppliers = new Set(products.map((p) => p.supplier).filter(Boolean)).size;
+  const unitsShort = low.reduce((a, i) => a + (i.min_stock - i.current_stock), 0);
 
-  const uniqueSuppliers = new Set(products.map((p) => p.supplier).filter(Boolean)).size;
-  const kekurangan = lowStock.reduce((a, it) => a + (it.min_stock - it.current_stock), 0);
+  const warehouses = useMemo(() => {
+    const map: Record<string, { total: number; low: number }> = {};
+    inventory.forEach((i) => {
+      map[i.warehouse] = map[i.warehouse] || { total: 0, low: 0 };
+      map[i.warehouse].total++;
+      if (i.current_stock < i.min_stock) map[i.warehouse].low++;
+    });
+    return Object.entries(map);
+  }, [inventory]);
+
+  const rows = inventory.filter(
+    (i) => (wh === "all" || i.warehouse === wh) &&
+      (!q || `${i.sku} ${i.name}`.toLowerCase().includes(q.toLowerCase()))
+  );
+  const maxLow = Math.max(1, ...warehouses.map(([, v]) => v.low));
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-800">
-      <header className="bg-white border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white font-bold text-lg">S</div>
-            <div>
-              <h1 className="text-lg font-bold text-slate-900 leading-tight">SupplyChainOps</h1>
-              <p className="text-xs text-slate-500">Autonomous Restocking Agent</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 text-sm">
-            <span className={`w-2.5 h-2.5 rounded-full ${online === null ? "bg-slate-300" : online ? "bg-emerald-500" : "bg-red-500"}`} />
-            <span className="text-slate-500">
-              {online === null ? "Menghubungkan…" : online ? "Backend terhubung" : "Backend offline"}
-            </span>
-          </div>
-        </div>
-        <div className="max-w-6xl mx-auto px-6 flex gap-1">
-          {([
-            ["dashboard", "Dashboard"],
-            ["agent", "Agent Workspace"],
-            ["trace", "Execution Trace"],
-          ] as [TabId, string][]).map(([id, label]) => (
-            <button
-              key={id}
-              onClick={() => setTab(id)}
-              className={`px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition ${
-                tab === id ? "border-indigo-600 text-indigo-600" : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </header>
+    <div className="p-6 max-w-[1440px] w-full mx-auto flex flex-col gap-6">
+      {/* KPI */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+        <Kpi label="Total Produk" value={products.length} icon="inventory_2" />
+        <Kpi label="Perlu Restock" value={low.length} icon="warning" danger sub={`${low.length} SKU di bawah minimum`} />
+        <Kpi label="Supplier Aktif" value={suppliers} icon="local_shipping" />
+        <Kpi label="Kekurangan Unit" value={unitsShort} icon="production_quantity_limits" />
+      </section>
 
-      <main className="max-w-6xl mx-auto px-6 py-8">
-        {tab === "dashboard" && (
-          <div className="space-y-6">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <StatCard label="Total Produk" value={products.length} />
-              <StatCard label="Perlu Restock" value={lowStock.length} tone="red" />
-              <StatCard label="Supplier Aktif" value={uniqueSuppliers} />
-              <StatCard label="Kekurangan Unit" value={kekurangan} tone="amber" />
-            </div>
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-100">
-                <h2 className="font-semibold text-slate-900">Barang di Bawah Minimum</h2>
-                <p className="text-xs text-slate-500">Data langsung dari database backend</p>
-              </div>
-              {lowStock.length === 0 ? (
-                <p className="px-5 py-8 text-center text-slate-400 text-sm">Tidak ada data / semua stok aman.</p>
-              ) : (
-                <table className="w-full text-sm">
-                  <thead className="bg-slate-50 text-slate-500">
-                    <tr className="text-left">
-                      <th className="px-5 py-2.5 font-medium">Gudang</th>
-                      <th className="py-2.5 font-medium">SKU</th>
-                      <th className="py-2.5 font-medium">Nama</th>
-                      <th className="py-2.5 font-medium text-right">Stok</th>
-                      <th className="px-5 py-2.5 font-medium text-right">Min</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {lowStock.map((it, i) => (
-                      <tr key={i} className="border-t border-slate-100 hover:bg-slate-50">
-                        <td className="px-5 py-2.5">{it.warehouse}</td>
-                        <td className="py-2.5 font-mono text-xs text-slate-500">{it.sku}</td>
-                        <td className="py-2.5">{it.name}</td>
-                        <td className="py-2.5 text-right font-semibold text-red-600">{it.current_stock}</td>
-                        <td className="px-5 py-2.5 text-right text-slate-500">{it.min_stock}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          </div>
-        )}
-
-        {tab === "agent" && (
-          <div className="space-y-6">
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
-              <h2 className="font-semibold text-slate-900 mb-1">Perintah Operasional</h2>
-              <p className="text-xs text-slate-500 mb-3">Tulis perintah dalam bahasa biasa, agent mengerjakannya langkah demi langkah.</p>
-              <textarea
-                className="w-full border border-slate-300 rounded-xl p-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 resize-none"
-                rows={3}
-                value={command}
-                onChange={(e) => setCommand(e.target.value)}
-              />
-              <div className="flex flex-wrap gap-2 mt-3">
-                {EXAMPLES.map((ex, i) => (
-                  <button key={i} onClick={() => setCommand(ex)}
-                    className="text-xs px-3 py-1.5 rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200">
-                    Contoh {i + 1}
-                  </button>
-                ))}
-              </div>
-              <button
-                onClick={runAgent}
-                disabled={loading || online === false}
-                className="mt-4 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 text-white font-medium hover:bg-indigo-700 disabled:opacity-50"
-              >
-                {loading && <Spinner />}
-                {loading ? "Agent sedang bekerja…" : "Jalankan Agent"}
-              </button>
-              {loading && <p className="mt-3 text-sm text-slate-500">Memanggil LLM &amp; tools, bisa 15–60 detik…</p>}
-              {error && <p className="mt-3 text-sm text-red-600">⚠️ {error}</p>}
-            </div>
-
-            {result && (
-              <>
-                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5">
-                  <h2 className="font-semibold text-emerald-800 mb-2">Jawaban Akhir</h2>
-                  <p className="text-slate-700 text-sm leading-relaxed">{result.answer}</p>
-                  <button onClick={() => setTab("trace")} className="mt-3 text-sm text-indigo-600 hover:underline">
-                    Lihat langkah detail di Execution Trace →
-                  </button>
-                </div>
-                {result.purchase_orders?.length > 0 && (
-                  <div>
-                    <h2 className="font-semibold text-slate-900 mb-3">Draf Purchase Order</h2>
-                    <div className="grid gap-4 md:grid-cols-2">
-                      {result.purchase_orders.map((po, i) => (
-                        <div key={i} className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
-                          <div className="flex justify-between items-center mb-2">
-                            <span className="font-mono text-xs text-slate-500">{po.po_number}</span>
-                            <span className="text-xs bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full">{po.status}</span>
-                          </div>
-                          <p className="font-semibold text-slate-900">{po.supplier}</p>
-                          <ul className="mt-3 text-sm text-slate-600 space-y-1.5">
-                            {po.items.map((it, j) => (
-                              <li key={j} className="flex justify-between">
-                                <span>{it.name} <span className="text-slate-400 font-mono text-xs">{it.sku}</span></span>
-                                <span className="font-medium">{it.qty}</span>
-                              </li>
-                            ))}
-                          </ul>
-                          <div className="mt-3 pt-3 border-t border-slate-100 flex justify-between text-sm">
-                            <span className="text-slate-500">Total</span>
-                            <span className="font-bold text-slate-900">{po.total_qty} unit</span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+      {/* Warehouse status */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {warehouses.map(([name, v]) => {
+          const status = v.low === 0 ? "Healthy" : v.low >= 3 ? "Critical" : "Attention";
+          const tone = v.low === 0 ? "success" : "error";
+          return (
+            <article key={name} className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container flex items-center justify-center text-brand-indigo dark:text-dark-primary">
+                    <span className="material-symbols-outlined text-[22px]" aria-hidden>warehouse</span>
                   </div>
-                )}
-              </>
-            )}
-          </div>
-        )}
-
-        {tab === "trace" && (
-          <div>
-            {!result ? (
-              <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-12 text-center">
-                <p className="text-slate-400 mb-3">Belum ada eksekusi.</p>
-                <button onClick={() => setTab("agent")} className="text-indigo-600 text-sm hover:underline">
-                  Jalankan agent dulu →
-                </button>
+                  <h2 className="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">{name}</h2>
+                </div>
+                <Badge tone={tone as "success" | "error"}>{status}</Badge>
               </div>
-            ) : (
-              <div className="relative pl-6">
-                <div className="absolute left-2 top-2 bottom-2 w-px bg-slate-200" />
-                <div className="space-y-4">
-                  {result.trace.map((s, i) => {
-                    const isFinal = s.action === "final";
-                    return (
-                      <div key={i} className="relative">
-                        <span className={`absolute -left-[18px] top-4 w-3 h-3 rounded-full ring-4 ring-slate-100 ${isFinal ? "bg-emerald-500" : "bg-indigo-500"}`} />
-                        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
-                          <div className="flex items-center gap-2 mb-2">
-                            <span className="text-xs font-bold bg-slate-800 text-white rounded-full w-6 h-6 flex items-center justify-center">{s.step}</span>
-                            <span className={`text-xs font-mono px-2 py-0.5 rounded-full ${isFinal ? "bg-emerald-100 text-emerald-700" : "bg-indigo-100 text-indigo-700"}`}>{s.action}</span>
-                          </div>
-                          <p className="text-sm text-slate-600 italic mb-2">{s.thought}</p>
-                          {s.action_input != null && <Block label="Input" tone="slate" data={s.action_input} />}
-                          {s.observation != null && <Block label="Observation" tone="slate" data={s.observation} />}
-                          {s.output != null && <Block label="Output" tone="emerald" data={s.output} />}
+              <div className="grid grid-cols-2 gap-4 pt-3 mt-3 border-t border-light-outline-variant dark:border-dark-outline-variant">
+                <div>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Total SKU</p>
+                  <p className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface mt-0.5">{v.total}</p>
+                </div>
+                <div>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Low-Stock SKU</p>
+                  <p className={`font-title text-title-md mt-0.5 ${v.low ? "text-light-error dark:text-dark-error" : "text-light-on-surface dark:text-dark-on-surface"}`}>{v.low}</p>
+                </div>
+              </div>
+            </article>
+          );
+        })}
+      </section>
+
+      {/* Chart: perlu restock per gudang */}
+      <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm">
+        <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface mb-4">Barang Perlu Restock per Gudang</h2>
+        <div className="flex flex-col gap-3">
+          {warehouses.map(([name, v]) => (
+            <div key={name} className="flex items-center gap-3">
+              <span className="w-24 font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{name}</span>
+              <div className="flex-1 h-5 rounded-full bg-light-surface-container dark:bg-dark-surface-container overflow-hidden">
+                <div className="h-full bg-gradient-to-r from-brand-indigo to-brand-violet rounded-full" style={{ width: `${(v.low / maxLow) * 100}%` }} />
+              </div>
+              <span className="w-8 text-right font-title text-title-sm tabular-nums text-light-on-surface dark:text-dark-on-surface">{v.low}</span>
+            </div>
+          ))}
+          {warehouses.length === 0 && <p className="text-body-sm text-light-on-surface-variant">Memuat data…</p>}
+        </div>
+      </section>
+
+      {/* Inventory table */}
+      <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg shadow-sm overflow-hidden">
+        <div className="p-5 border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">Real-Time Inventory</h2>
+            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">SKU di bawah stok minimum ditandai untuk restock otomatis</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <select value={wh} onChange={(e) => setWh(e.target.value)} className="px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:outline-none focus:ring-2 focus:ring-brand-indigo">
+              <option value="all">Semua Gudang</option>
+              {warehouses.map(([name]) => <option key={name} value={name}>{name}</option>)}
+            </select>
+            <input value={q} onChange={(e) => setQ(e.target.value)} type="search" placeholder="Filter SKU / produk..." className="w-56 px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:outline-none focus:ring-2 focus:ring-brand-indigo" />
+          </div>
+        </div>
+        <div className="w-full overflow-x-auto">
+          <table className="w-full text-left">
+            <thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low">
+              <tr>
+                {["SKU", "Produk", "Gudang", "Stok", "Min", "Supplier", "Status"].map((h) => (
+                  <th key={h} className="px-4 py-3 font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+              {rows.map((i, idx) => {
+                const isLow = i.current_stock < i.min_stock;
+                return (
+                  <tr key={idx} className={isLow ? "bg-light-error-container/30 dark:bg-dark-error-container/20" : "hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"}>
+                    <td className="px-4 py-3 font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface">{i.sku}</td>
+                    <td className="px-4 py-3 font-body text-body-md font-medium text-light-on-surface dark:text-dark-on-surface">{i.name}</td>
+                    <td className="px-4 py-3 font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{i.warehouse}</td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2.5">
+                        <span className={`font-body text-body-md tabular-nums font-semibold w-10 ${isLow ? "text-light-error dark:text-dark-error" : "text-light-on-surface dark:text-dark-on-surface"}`}>{i.current_stock}</span>
+                        <div className="w-20 h-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container overflow-hidden">
+                          <div className={`h-full rounded-full ${isLow ? "bg-light-error dark:bg-dark-error" : "bg-success"}`} style={{ width: `${Math.min(100, (i.current_stock / i.min_stock) * 100)}%` }} />
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </main>
+                    </td>
+                    <td className="px-4 py-3 font-body text-body-md tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{i.min_stock}</td>
+                    <td className="px-4 py-3 font-body text-body-md text-light-on-surface dark:text-dark-on-surface">{i.supplier}</td>
+                    <td className="px-4 py-3"><Badge tone={isLow ? "error" : "success"}>{isLow ? "Low Stock" : "In Stock"}</Badge></td>
+                  </tr>
+                );
+              })}
+              {rows.length === 0 && <tr><td colSpan={7} className="px-4 py-8 text-center text-body-sm text-light-on-surface-variant">Tidak ada data.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
   );
 }
 
-function StatCard({ label, value, tone = "indigo" }: { label: string; value: number; tone?: "indigo" | "red" | "amber" }) {
-  const colors: Record<string, string> = { indigo: "text-indigo-600", red: "text-red-600", amber: "text-amber-600" };
+function Kpi({ label, value, icon, danger, sub }: { label: string; value: number; icon: string; danger?: boolean; sub?: string }) {
   return (
-    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
-      <p className="text-xs text-slate-500 mb-1">{label}</p>
-      <p className={`text-3xl font-bold ${colors[tone]}`}>{value}</p>
-    </div>
+    <article className={`h-full bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border rounded-lg p-5 shadow-sm flex flex-col justify-between gap-3 ${danger ? "border-light-error/30 dark:border-dark-error/30" : "border-light-outline-variant dark:border-dark-outline-variant"}`}>
+      <header className="flex items-center justify-between gap-2">
+        <h2 className={`font-title text-title-sm ${danger ? "text-light-error dark:text-dark-error" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`}>{label}</h2>
+        <span className={`material-symbols-outlined text-[20px] ${danger ? "text-light-error dark:text-dark-error" : "text-brand-indigo dark:text-dark-primary"}`} aria-hidden>{icon}</span>
+      </header>
+      <div>
+        <p className={`font-display text-display-lg tabular-nums ${danger ? "text-light-error dark:text-dark-error" : "text-light-on-surface dark:text-dark-on-surface"}`}>{value}</p>
+        {sub && <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-1">{sub}</p>}
+      </div>
+    </article>
   );
 }
 
-function Block({ label, data, tone }: { label: string; data: unknown; tone: "slate" | "emerald" }) {
-  const bg = tone === "emerald" ? "bg-emerald-50" : "bg-slate-50";
+function Badge({ tone, children }: { tone: "success" | "error"; children: React.ReactNode }) {
+  const cls = tone === "success"
+    ? "bg-success-container text-on-success-container"
+    : "bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container";
+  const dot = tone === "success" ? "bg-success" : "bg-light-error dark:bg-dark-error";
   return (
-    <div className="mt-1">
-      <p className="text-[10px] uppercase tracking-wide text-slate-400 mb-1">{label}</p>
-      <pre className={`text-xs ${bg} rounded-lg p-2.5 max-h-48 overflow-auto whitespace-pre-wrap break-words`}>
-        {JSON.stringify(data, null, 2)}
-      </pre>
-    </div>
-  );
-}
-
-function Spinner() {
-  return (
-    <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none">
-      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
-    </svg>
+    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ${cls}`}>
+      <span className={`w-1.5 h-1.5 rounded-full ${dot}`} aria-hidden></span>
+      <span className="font-label text-label-md">{children}</span>
+    </span>
   );
 }

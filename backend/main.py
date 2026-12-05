@@ -55,7 +55,19 @@ def low_stock(db: Session = Depends(get_db)):
          "current_stock": inv.current_stock, "min_stock": inv.min_stock}
         for inv, prod in rows
     ]
-
+    
+@app.get("/inventory")
+def all_inventory(db: Session = Depends(get_db)):
+    rows = (db.query(models.Inventory, models.Product, models.Supplier)
+            .join(models.Product, models.Inventory.product_id == models.Product.id)
+            .join(models.Supplier, models.Product.supplier_id == models.Supplier.id)
+            .all())
+    return [
+        {"sku": p.sku, "name": p.name, "warehouse": inv.warehouse,
+         "current_stock": inv.current_stock, "min_stock": inv.min_stock,
+         "supplier": s.name}
+        for inv, p, s in rows
+    ]
 
 # ---------- Endpoint AGENT (inti Fase 7) ----------
 @app.post("/run-task")

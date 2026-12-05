@@ -63,10 +63,21 @@ SupplyChainOps/
 │   ├── demo_agent.py         # demo agent end-to-end
 │   ├── test_calculate.py     # unit test pytest (calculate_restock)
 │   └── supplychainops.db     # database (TIDAK di-commit)
-└── frontend/                 # aplikasi Next.js
-    ├── app/page.tsx          # halaman utama (Dashboard, Agent, Trace)
-    ├── package.json
-    └── ...
+└── frontend/                 # aplikasi Next.js (multi-halaman)
+    ├── .env.local            # NEXT_PUBLIC_API_URL (TIDAK di-commit)
+    ├── app/
+    │   ├── globals.css       # design token (warna, font, ukuran)
+    │   ├── layout.tsx        # chrome: sidebar + topbar + provider
+    │   ├── page.tsx          # Dashboard (data asli)
+    │   ├── components/
+    │   │   ├── AgentContext.tsx   # state agent lintas halaman
+    │   │   ├── Sidebar.tsx
+    │   │   └── Topbar.tsx
+    │   ├── agent/page.tsx     # Agent Workspace
+    │   ├── trace/page.tsx     # Trace Inspector
+    │   ├── tools/page.tsx     # Tool Registry
+    │   └── reports/page.tsx   # Reports
+    └── package.json
 ````
 
 ## Tools
@@ -138,6 +149,7 @@ Buka http://localhost:3000 (backend harus nyala di :8000).
 | GET  | `/inventory/low-stock` | Barang di bawah stok minimum |
 | POST | `/run-task` | Jalankan agent (body: `{"command": "..."}`) |
 | GET  | `/logs` | Jejak eksekusi agent terbaru |
+| GET  | `/inventory` | Semua baris stok (untuk dashboard) |
 
 ---
 

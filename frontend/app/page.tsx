@@ -100,30 +100,34 @@ export default function Dashboard() {
         })}
       </section>
 
-      {/* UPDATE STOK CEPAT */}
+            {/* UPDATE STOK */}
       <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm">
-        <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface mb-1">Update Stok Cepat</h2>
-        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-3">Ubah jumlah stok barang secara manual.</p>
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="flex flex-col gap-1">
+        <div className="flex items-center gap-3 mb-4">
+          <div className="w-9 h-9 rounded-md bg-brand-indigo/10 flex items-center justify-center text-brand-indigo dark:text-dark-primary shrink-0">
+            <span className="material-symbols-outlined text-[20px]" aria-hidden>edit_note</span>
+          </div>
+          <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Update Stok</h2>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_auto] gap-3 items-end">
+          <label className="flex flex-col gap-1.5 min-w-0">
             <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Barang</span>
-            <select value={sel} onChange={(e) => setSel(e.target.value)} className="px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:outline-none focus:ring-2 focus:ring-brand-indigo min-w-[18rem]">
+            <select value={sel} onChange={(e) => setSel(e.target.value)} className="w-full px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:outline-none focus:ring-2 focus:ring-brand-indigo">
               <option value="">— pilih barang —</option>
               {inventory.map((i, idx) => (
                 <option key={idx} value={`${i.sku}|${i.warehouse}`}>{i.sku} · {i.name} ({i.warehouse}) — stok {i.current_stock}</option>
               ))}
             </select>
           </label>
-          <label className="flex flex-col gap-1">
+          <label className="flex flex-col gap-1.5">
             <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Stok baru</span>
-            <input type="number" value={newStock} onChange={(e) => setNewStock(e.target.value)} placeholder="0" className="w-28 px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:outline-none focus:ring-2 focus:ring-brand-indigo" />
+            <input type="number" value={newStock} onChange={(e) => setNewStock(e.target.value)} placeholder="0" className="w-32 px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:outline-none focus:ring-2 focus:ring-brand-indigo" />
           </label>
-          <button onClick={saveStock} disabled={saving === "saving" || !sel || newStock === ""} className="px-4 py-2 rounded-md bg-gradient-to-br from-brand-indigo to-brand-violet text-white font-label text-label-md hover:opacity-90 disabled:opacity-50">
+          <button onClick={saveStock} disabled={saving === "saving" || !sel || newStock === ""} className="h-[42px] px-5 rounded-md bg-gradient-to-br from-brand-indigo to-brand-violet text-white font-label text-label-md hover:opacity-90 disabled:opacity-50">
             {saving === "saving" ? "Menyimpan…" : "Simpan"}
           </button>
-          {saving === "ok" && <span className="font-label text-label-md text-success">✓ Tersimpan</span>}
-          {saving === "error" && <span className="font-label text-label-md text-light-error dark:text-dark-error">Gagal menyimpan</span>}
         </div>
+        {saving === "ok" && <p className="mt-3 font-label text-label-md text-success">✓ Stok berhasil diperbarui</p>}
+        {saving === "error" && <p className="mt-3 font-label text-light-error dark:text-dark-error text-label-md">Gagal menyimpan.</p>}
       </section>
 
       <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm">

@@ -69,6 +69,26 @@ def all_inventory(db: Session = Depends(get_db)):
         for inv, p, s in rows
     ]
 
+class StockUpdate(BaseModel):
+    sku: str
+    warehouse: str
+    current_stock: int
+
+
+@app.post("/inventory/update")
+def update_stock_endpoint(req: StockUpdate, db: Session = Depends(get_db)):
+    product = db.query(models.Product).filter(models.Product.sku == req.sku).first()
+    if not product:
+        return {"error": f"Produk {req.sku} tidak ditemukan"}
+    inv = (db.query(models.Inventory)
+           .filter(models.Inventory.product_id == product.id,
+                   models.Inventory.warehouse == req.warehouse).first())
+    if not inv:
+        return {"error": f"Stok {req.sku} di gudang {req.warehouse} tidak ditemukan"}
+    inv.current_stock = req.current_stock
+    db.commit()
+    return {"ok": True, "sku": req.sku, "warehouse": req.warehouse, "current_stock": req.current_stock}
+
 # ---------- Endpoint AGENT (inti Fase 7) ----------
 @app.post("/run-task")
 def run_task(req: TaskRequest):

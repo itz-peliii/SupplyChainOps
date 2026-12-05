@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -12,11 +12,16 @@ export default function Dashboard() {
   const [products, setProducts] = useState<Product[]>([]);
   const [wh, setWh] = useState("all");
   const [q, setQ] = useState("");
+  const [sel, setSel] = useState("");
+  const [newStock, setNewStock] = useState("");
+  const [saving, setSaving] = useState<"" | "saving" | "ok" | "error">("");
 
-  useEffect(() => {
+  const load = useCallback(() => {
     fetch(`${API}/inventory`).then((r) => r.json()).then(setInventory).catch(() => {});
     fetch(`${API}/products`).then((r) => r.json()).then(setProducts).catch(() => {});
   }, []);
+
+  useEffect(() => { load(); }, [load]);
 
   const low = inventory.filter((i) => i.current_stock < i.min_stock);
   const suppliers = new Set(products.map((p) => p.supplier).filter(Boolean)).size;
@@ -38,9 +43,26 @@ export default function Dashboard() {
   );
   const maxLow = Math.max(1, ...warehouses.map(([, v]) => v.low));
 
+  async function saveStock() {
+    if (!sel || newStock === "") return;
+    const [sku, warehouse] = sel.split("|");
+    setSaving("saving");
+    try {
+      const r = await fetch(`${API}/inventory/update`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sku, warehouse, current_stock: Number(newStock) }),
+      });
+      if (!r.ok) throw new Error();
+      setNewStock(""); setSaving("ok"); load();
+      setTimeout(() => setSaving(""), 2000);
+    } catch {
+      setSaving("error");
+    }
+  }
+
   return (
     <div className="p-6 max-w-[1440px] w-full mx-auto flex flex-col gap-6">
-      {/* KPI */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         <Kpi label="Total Produk" value={products.length} icon="inventory_2" />
         <Kpi label="Perlu Restock" value={low.length} icon="warning" danger sub={`${low.length} SKU di bawah minimum`} />
@@ -48,7 +70,6 @@ export default function Dashboard() {
         <Kpi label="Kekurangan Unit" value={unitsShort} icon="production_quantity_limits" />
       </section>
 
-      {/* Warehouse status */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {warehouses.map(([name, v]) => {
           const status = v.low === 0 ? "Healthy" : v.low >= 3 ? "Critical" : "Attention";
@@ -79,7 +100,32 @@ export default function Dashboard() {
         })}
       </section>
 
-      {/* Chart: perlu restock per gudang */}
+      {/* UPDATE STOK CEPAT */}
+      <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm">
+        <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface mb-1">Update Stok Cepat</h2>
+        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-3">Ubah jumlah stok barang secara manual.</p>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="flex flex-col gap-1">
+            <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Barang</span>
+            <select value={sel} onChange={(e) => setSel(e.target.value)} className="px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:outline-none focus:ring-2 focus:ring-brand-indigo min-w-[18rem]">
+              <option value="">— pilih barang —</option>
+              {inventory.map((i, idx) => (
+                <option key={idx} value={`${i.sku}|${i.warehouse}`}>{i.sku} · {i.name} ({i.warehouse}) — stok {i.current_stock}</option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Stok baru</span>
+            <input type="number" value={newStock} onChange={(e) => setNewStock(e.target.value)} placeholder="0" className="w-28 px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:outline-none focus:ring-2 focus:ring-brand-indigo" />
+          </label>
+          <button onClick={saveStock} disabled={saving === "saving" || !sel || newStock === ""} className="px-4 py-2 rounded-md bg-gradient-to-br from-brand-indigo to-brand-violet text-white font-label text-label-md hover:opacity-90 disabled:opacity-50">
+            {saving === "saving" ? "Menyimpan…" : "Simpan"}
+          </button>
+          {saving === "ok" && <span className="font-label text-label-md text-success">✓ Tersimpan</span>}
+          {saving === "error" && <span className="font-label text-label-md text-light-error dark:text-dark-error">Gagal menyimpan</span>}
+        </div>
+      </section>
+
       <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm">
         <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface mb-4">Barang Perlu Restock per Gudang</h2>
         <div className="flex flex-col gap-3">
@@ -96,7 +142,6 @@ export default function Dashboard() {
         </div>
       </section>
 
-      {/* Inventory table */}
       <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg shadow-sm overflow-hidden">
         <div className="p-5 border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -167,9 +212,7 @@ function Kpi({ label, value, icon, danger, sub }: { label: string; value: number
 }
 
 function Badge({ tone, children }: { tone: "success" | "error"; children: React.ReactNode }) {
-  const cls = tone === "success"
-    ? "bg-success-container text-on-success-container"
-    : "bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container";
+  const cls = tone === "success" ? "bg-success-container text-on-success-container" : "bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container";
   const dot = tone === "success" ? "bg-success" : "bg-light-error dark:bg-dark-error";
   return (
     <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ${cls}`}>

@@ -88,6 +88,7 @@ SupplyChainOps/
 | `get_sales_average` | Rata-rata penjualan harian N hari terakhir |
 | `calculate_restock` | Hitung safety stock, reorder point, qty pesan (deterministik) |
 | `create_purchase_order` | Susun draf Purchase Order |
+| `update_stock` | Ubah jumlah stok suatu barang di gudang |
 
 ---
 
@@ -150,6 +151,7 @@ Buka http://localhost:3000 (backend harus nyala di :8000).
 | POST | `/run-task` | Jalankan agent (body: `{"command": "..."}`) |
 | GET  | `/logs` | Jejak eksekusi agent terbaru |
 | GET  | `/inventory` | Semua baris stok (untuk dashboard) |
+| POST | `/inventory/update` | Ubah stok satu barang (`{sku, warehouse, current_stock}`) |
 
 ---
 

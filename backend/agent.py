@@ -10,6 +10,7 @@ TOOL_REGISTRY = {
     "get_sales_average": tools.get_sales_average,
     "calculate_restock": tools.calculate_restock,
     "create_purchase_order": tools.create_purchase_order,
+    "update_stock": tools.update_stock,
 }
 
 TOOLS_DOC = """Tools yang tersedia:
@@ -21,6 +22,8 @@ TOOLS_DOC = """Tools yang tersedia:
    -> {safety_stock, reorder_point, qty_to_order}.
 4. create_purchase_order(supplier_name: str, items: list of {sku, name, qty})
    -> draf Purchase Order.
+5. update_stock(sku: str, warehouse: str, new_stock: int)
+   -> ubah jumlah stok suatu barang di satu gudang.
 """
 
 SYSTEM_PROMPT = """Kamu adalah SupplyChainOps Agent, asisten operasional gudang.

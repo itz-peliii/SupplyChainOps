@@ -80,3 +80,22 @@ def create_purchase_order(supplier_name: str, items: list):
         "total_qty": sum(i.get("qty", 0) for i in items),
         "status": "DRAFT",
     }
+
+def update_stock(sku: str, warehouse: str, new_stock: int):
+    """Ubah jumlah stok suatu barang di satu gudang."""
+    db = SessionLocal()
+    try:
+        product = db.query(models.Product).filter(models.Product.sku == sku).first()
+        if not product:
+            return {"error": f"Produk {sku} tidak ditemukan"}
+        inv = (db.query(models.Inventory)
+               .filter(models.Inventory.product_id == product.id,
+                       models.Inventory.warehouse == warehouse).first())
+        if not inv:
+            return {"error": f"Stok {sku} di {warehouse} tidak ditemukan"}
+        old = inv.current_stock
+        inv.current_stock = new_stock
+        db.commit()
+        return {"sku": sku, "warehouse": warehouse, "old_stock": old, "new_stock": new_stock}
+    finally:
+        db.close()

@@ -6,25 +6,36 @@ const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 type Inv = { sku: string; name: string; warehouse: string; current_stock: number; min_stock: number; supplier: string };
 type Product = { id: number; sku: string; name: string; price: number; supplier: string | null };
+type Supplier = { id: number; name: string };
+type Trend = { date: string; total: number };
 
 export default function Dashboard() {
   const [inventory, setInventory] = useState<Inv[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [trend, setTrend] = useState<Trend[]>([]);
   const [wh, setWh] = useState("all");
   const [q, setQ] = useState("");
+
   const [sel, setSel] = useState("");
   const [newStock, setNewStock] = useState("");
   const [saving, setSaving] = useState<"" | "saving" | "ok" | "error">("");
 
+  const blank = { sku: "", name: "", price: "", supplier_id: "", warehouse: "", current_stock: "", min_stock: "" };
+  const [ni, setNi] = useState(blank);
+  const [adding, setAdding] = useState<"" | "saving" | "ok" | "error">("");
+  const [addMsg, setAddMsg] = useState("");
+
   const load = useCallback(() => {
     fetch(`${API}/inventory`).then((r) => r.json()).then(setInventory).catch(() => {});
     fetch(`${API}/products`).then((r) => r.json()).then(setProducts).catch(() => {});
+    fetch(`${API}/suppliers`).then((r) => r.json()).then(setSuppliers).catch(() => {});
+    fetch(`${API}/sales/trend`).then((r) => r.json()).then(setTrend).catch(() => {});
   }, []);
-
   useEffect(() => { load(); }, [load]);
 
   const low = inventory.filter((i) => i.current_stock < i.min_stock);
-  const suppliers = new Set(products.map((p) => p.supplier).filter(Boolean)).size;
+  const supplierCount = new Set(products.map((p) => p.supplier).filter(Boolean)).size;
   const unitsShort = low.reduce((a, i) => a + (i.min_stock - i.current_stock), 0);
 
   const warehouses = useMemo(() => {
@@ -41,7 +52,6 @@ export default function Dashboard() {
     (i) => (wh === "all" || i.warehouse === wh) &&
       (!q || `${i.sku} ${i.name}`.toLowerCase().includes(q.toLowerCase()))
   );
-  const maxLow = Math.max(1, ...warehouses.map(([, v]) => v.low));
 
   async function saveStock() {
     if (!sel || newStock === "") return;
@@ -49,27 +59,50 @@ export default function Dashboard() {
     setSaving("saving");
     try {
       const r = await fetch(`${API}/inventory/update`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sku, warehouse, current_stock: Number(newStock) }),
       });
       if (!r.ok) throw new Error();
-      setNewStock(""); setSaving("ok"); load();
+      setNewStock(""); setSel(""); setSaving("ok"); load();
       setTimeout(() => setSaving(""), 2000);
-    } catch {
-      setSaving("error");
+    } catch { setSaving("error"); }
+  }
+
+  async function addItem() {
+    if (!ni.sku || !ni.name || !ni.supplier_id || !ni.warehouse || ni.current_stock === "" || ni.min_stock === "") return;
+    setAdding("saving"); setAddMsg("");
+    try {
+      const r = await fetch(`${API}/products`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sku: ni.sku, name: ni.name, price: Number(ni.price || 0),
+          supplier_id: Number(ni.supplier_id), warehouse: ni.warehouse,
+          current_stock: Number(ni.current_stock), min_stock: Number(ni.min_stock),
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok || d.error) throw new Error(d.error || "Gagal menambah barang");
+      setNi(blank); setAdding("ok"); load();
+      setTimeout(() => setAdding(""), 2500);
+    } catch (e) {
+      setAdding("error"); setAddMsg(e instanceof Error ? e.message : "Gagal");
     }
   }
 
+  const inputCls = "w-full px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:outline-none focus:ring-2 focus:ring-brand-indigo";
+  const lblCls = "font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant";
+
   return (
     <div className="p-6 max-w-[1440px] w-full mx-auto flex flex-col gap-6">
+      {/* KPI */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         <Kpi label="Total Produk" value={products.length} icon="inventory_2" />
         <Kpi label="Perlu Restock" value={low.length} icon="warning" danger sub={`${low.length} SKU di bawah minimum`} />
-        <Kpi label="Supplier Aktif" value={suppliers} icon="local_shipping" />
+        <Kpi label="Supplier Aktif" value={supplierCount} icon="local_shipping" />
         <Kpi label="Kekurangan Unit" value={unitsShort} icon="production_quantity_limits" />
       </section>
 
+      {/* Warehouse status */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {warehouses.map(([name, v]) => {
           const status = v.low === 0 ? "Healthy" : v.low >= 3 ? "Critical" : "Attention";
@@ -86,66 +119,85 @@ export default function Dashboard() {
                 <Badge tone={tone as "success" | "error"}>{status}</Badge>
               </div>
               <div className="grid grid-cols-2 gap-4 pt-3 mt-3 border-t border-light-outline-variant dark:border-dark-outline-variant">
-                <div>
-                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Total SKU</p>
-                  <p className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface mt-0.5">{v.total}</p>
-                </div>
-                <div>
-                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Low-Stock SKU</p>
-                  <p className={`font-title text-title-md mt-0.5 ${v.low ? "text-light-error dark:text-dark-error" : "text-light-on-surface dark:text-dark-on-surface"}`}>{v.low}</p>
-                </div>
+                <div><p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Total SKU</p><p className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface mt-0.5">{v.total}</p></div>
+                <div><p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Low-Stock SKU</p><p className={`font-title text-title-md mt-0.5 ${v.low ? "text-light-error dark:text-dark-error" : "text-light-on-surface dark:text-dark-on-surface"}`}>{v.low}</p></div>
               </div>
             </article>
           );
         })}
       </section>
 
-            {/* UPDATE STOK */}
+      {/* CHARTS */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <article className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm">
+          <div className="flex items-center justify-between gap-3 mb-2">
+            <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Stok vs Minimum</h2>
+            <div className="flex items-center gap-3 font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-brand-indigo"></span>Stok</span>
+              <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-highest"></span>Min</span>
+            </div>
+          </div>
+          <StockBars items={inventory} />
+        </article>
+
+        <article className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm">
+          <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface mb-2">Tren Penjualan 30 Hari</h2>
+          <LineChart data={trend} />
+        </article>
+      </section>
+
+      {/* UPDATE STOK */}
       <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm">
         <div className="flex items-center gap-3 mb-4">
-          <div className="w-9 h-9 rounded-md bg-brand-indigo/10 flex items-center justify-center text-brand-indigo dark:text-dark-primary shrink-0">
-            <span className="material-symbols-outlined text-[20px]" aria-hidden>edit_note</span>
-          </div>
+          <div className="w-9 h-9 rounded-md bg-brand-indigo/10 flex items-center justify-center text-brand-indigo dark:text-dark-primary shrink-0"><span className="material-symbols-outlined text-[20px]" aria-hidden>edit_note</span></div>
           <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Update Stok</h2>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_auto] gap-3 items-end">
           <label className="flex flex-col gap-1.5 min-w-0">
-            <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Barang</span>
-            <select value={sel} onChange={(e) => setSel(e.target.value)} className="w-full px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:outline-none focus:ring-2 focus:ring-brand-indigo">
+            <span className={lblCls}>Barang</span>
+            <select value={sel} onChange={(e) => setSel(e.target.value)} className={inputCls}>
               <option value="">— pilih barang —</option>
-              {inventory.map((i, idx) => (
-                <option key={idx} value={`${i.sku}|${i.warehouse}`}>{i.sku} · {i.name} ({i.warehouse}) — stok {i.current_stock}</option>
-              ))}
+              {inventory.map((i, idx) => <option key={idx} value={`${i.sku}|${i.warehouse}`}>{i.sku} · {i.name} ({i.warehouse}) — stok {i.current_stock}</option>)}
             </select>
           </label>
-          <label className="flex flex-col gap-1.5">
-            <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Stok baru</span>
-            <input type="number" value={newStock} onChange={(e) => setNewStock(e.target.value)} placeholder="0" className="w-32 px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:outline-none focus:ring-2 focus:ring-brand-indigo" />
-          </label>
-          <button onClick={saveStock} disabled={saving === "saving" || !sel || newStock === ""} className="h-[42px] px-5 rounded-md bg-gradient-to-br from-brand-indigo to-brand-violet text-white font-label text-label-md hover:opacity-90 disabled:opacity-50">
-            {saving === "saving" ? "Menyimpan…" : "Simpan"}
-          </button>
+          <label className="flex flex-col gap-1.5"><span className={lblCls}>Stok baru</span><input type="number" value={newStock} onChange={(e) => setNewStock(e.target.value)} placeholder="0" className={`${inputCls} w-32`} /></label>
+          <button onClick={saveStock} disabled={saving === "saving" || !sel || newStock === ""} className="h-[42px] px-5 rounded-md bg-gradient-to-br from-brand-indigo to-brand-violet text-white font-label text-label-md hover:opacity-90 disabled:opacity-50">{saving === "saving" ? "Menyimpan…" : "Simpan"}</button>
         </div>
         {saving === "ok" && <p className="mt-3 font-label text-label-md text-success">✓ Stok berhasil diperbarui</p>}
-        {saving === "error" && <p className="mt-3 font-label text-light-error dark:text-dark-error text-label-md">Gagal menyimpan.</p>}
+        {saving === "error" && <p className="mt-3 font-label text-label-md text-light-error dark:text-dark-error">Gagal menyimpan.</p>}
       </section>
 
+      {/* TAMBAH BARANG */}
       <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm">
-        <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface mb-4">Barang Perlu Restock per Gudang</h2>
-        <div className="flex flex-col gap-3">
-          {warehouses.map(([name, v]) => (
-            <div key={name} className="flex items-center gap-3">
-              <span className="w-24 font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{name}</span>
-              <div className="flex-1 h-5 rounded-full bg-light-surface-container dark:bg-dark-surface-container overflow-hidden">
-                <div className="h-full bg-gradient-to-r from-brand-indigo to-brand-violet rounded-full" style={{ width: `${(v.low / maxLow) * 100}%` }} />
-              </div>
-              <span className="w-8 text-right font-title text-title-sm tabular-nums text-light-on-surface dark:text-dark-on-surface">{v.low}</span>
-            </div>
-          ))}
-          {warehouses.length === 0 && <p className="text-body-sm text-light-on-surface-variant">Memuat data…</p>}
+        <div className="flex items-center gap-3 mb-4">
+          <div className="w-9 h-9 rounded-md bg-brand-indigo/10 flex items-center justify-center text-brand-indigo dark:text-dark-primary shrink-0"><span className="material-symbols-outlined text-[20px]" aria-hidden>add_box</span></div>
+          <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Tambah Barang</h2>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <label className="flex flex-col gap-1.5"><span className={lblCls}>SKU</span><input value={ni.sku} onChange={(e) => setNi({ ...ni, sku: e.target.value })} placeholder="BRG-006" className={inputCls} /></label>
+          <label className="flex flex-col gap-1.5"><span className={lblCls}>Nama Barang</span><input value={ni.name} onChange={(e) => setNi({ ...ni, name: e.target.value })} placeholder="Teh Kotak 250ml" className={inputCls} /></label>
+          <label className="flex flex-col gap-1.5"><span className={lblCls}>Harga</span><input type="number" value={ni.price} onChange={(e) => setNi({ ...ni, price: e.target.value })} placeholder="5000" className={inputCls} /></label>
+          <label className="flex flex-col gap-1.5">
+            <span className={lblCls}>Supplier</span>
+            <select value={ni.supplier_id} onChange={(e) => setNi({ ...ni, supplier_id: e.target.value })} className={inputCls}>
+              <option value="">— pilih supplier —</option>
+              {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1.5"><span className={lblCls}>Gudang</span><input value={ni.warehouse} onChange={(e) => setNi({ ...ni, warehouse: e.target.value })} placeholder="Surabaya / gudang baru" className={inputCls} /></label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1.5"><span className={lblCls}>Stok awal</span><input type="number" value={ni.current_stock} onChange={(e) => setNi({ ...ni, current_stock: e.target.value })} placeholder="0" className={inputCls} /></label>
+            <label className="flex flex-col gap-1.5"><span className={lblCls}>Stok minimum</span><input type="number" value={ni.min_stock} onChange={(e) => setNi({ ...ni, min_stock: e.target.value })} placeholder="0" className={inputCls} /></label>
+          </div>
+        </div>
+        <div className="flex items-center gap-3 mt-4">
+          <button onClick={addItem} disabled={adding === "saving"} className="px-5 py-2 rounded-md bg-gradient-to-br from-brand-indigo to-brand-violet text-white font-label text-label-md hover:opacity-90 disabled:opacity-50">{adding === "saving" ? "Menyimpan…" : "Tambah Barang"}</button>
+          {adding === "ok" && <span className="font-label text-label-md text-success">✓ Barang ditambahkan</span>}
+          {adding === "error" && <span className="font-label text-label-md text-light-error dark:text-dark-error">{addMsg}</span>}
         </div>
       </section>
 
+      {/* TABLE */}
       <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg shadow-sm overflow-hidden">
         <div className="p-5 border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -153,21 +205,17 @@ export default function Dashboard() {
             <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">SKU di bawah stok minimum ditandai untuk restock otomatis</p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <select value={wh} onChange={(e) => setWh(e.target.value)} className="px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:outline-none focus:ring-2 focus:ring-brand-indigo">
+            <select value={wh} onChange={(e) => setWh(e.target.value)} className={`${inputCls} w-auto`}>
               <option value="all">Semua Gudang</option>
               {warehouses.map(([name]) => <option key={name} value={name}>{name}</option>)}
             </select>
-            <input value={q} onChange={(e) => setQ(e.target.value)} type="search" placeholder="Filter SKU / produk..." className="w-56 px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:outline-none focus:ring-2 focus:ring-brand-indigo" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} type="search" placeholder="Filter SKU / produk..." className={`${inputCls} w-56`} />
           </div>
         </div>
         <div className="w-full overflow-x-auto">
           <table className="w-full text-left">
             <thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low">
-              <tr>
-                {["SKU", "Produk", "Gudang", "Stok", "Min", "Supplier", "Status"].map((h) => (
-                  <th key={h} className="px-4 py-3 font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{h}</th>
-                ))}
-              </tr>
+              <tr>{["SKU", "Produk", "Gudang", "Stok", "Min", "Supplier", "Status"].map((h) => <th key={h} className="px-4 py-3 font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{h}</th>)}</tr>
             </thead>
             <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
               {rows.map((i, idx) => {
@@ -180,9 +228,7 @@ export default function Dashboard() {
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2.5">
                         <span className={`font-body text-body-md tabular-nums font-semibold w-10 ${isLow ? "text-light-error dark:text-dark-error" : "text-light-on-surface dark:text-dark-on-surface"}`}>{i.current_stock}</span>
-                        <div className="w-20 h-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container overflow-hidden">
-                          <div className={`h-full rounded-full ${isLow ? "bg-light-error dark:bg-dark-error" : "bg-success"}`} style={{ width: `${Math.min(100, (i.current_stock / i.min_stock) * 100)}%` }} />
-                        </div>
+                        <div className="w-20 h-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container overflow-hidden"><div className={`h-full rounded-full ${isLow ? "bg-light-error dark:bg-dark-error" : "bg-success"}`} style={{ width: `${Math.min(100, (i.current_stock / i.min_stock) * 100)}%` }} /></div>
                       </div>
                     </td>
                     <td className="px-4 py-3 font-body text-body-md tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{i.min_stock}</td>
@@ -207,10 +253,7 @@ function Kpi({ label, value, icon, danger, sub }: { label: string; value: number
         <h2 className={`font-title text-title-sm ${danger ? "text-light-error dark:text-dark-error" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`}>{label}</h2>
         <span className={`material-symbols-outlined text-[20px] ${danger ? "text-light-error dark:text-dark-error" : "text-brand-indigo dark:text-dark-primary"}`} aria-hidden>{icon}</span>
       </header>
-      <div>
-        <p className={`font-display text-display-lg tabular-nums ${danger ? "text-light-error dark:text-dark-error" : "text-light-on-surface dark:text-dark-on-surface"}`}>{value}</p>
-        {sub && <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-1">{sub}</p>}
-      </div>
+      <div><p className={`font-display text-display-lg tabular-nums ${danger ? "text-light-error dark:text-dark-error" : "text-light-on-surface dark:text-dark-on-surface"}`}>{value}</p>{sub && <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-1">{sub}</p>}</div>
     </article>
   );
 }
@@ -218,10 +261,49 @@ function Kpi({ label, value, icon, danger, sub }: { label: string; value: number
 function Badge({ tone, children }: { tone: "success" | "error"; children: React.ReactNode }) {
   const cls = tone === "success" ? "bg-success-container text-on-success-container" : "bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container";
   const dot = tone === "success" ? "bg-success" : "bg-light-error dark:bg-dark-error";
+  return <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ${cls}`}><span className={`w-1.5 h-1.5 rounded-full ${dot}`} aria-hidden></span><span className="font-label text-label-md">{children}</span></span>;
+}
+
+function StockBars({ items }: { items: Inv[] }) {
+  if (!items.length) return <p className="font-body text-body-sm text-light-on-surface-variant py-10 text-center">Memuat…</p>;
+  const max = Math.max(...items.map((i) => Math.max(i.current_stock, i.min_stock)), 1);
   return (
-    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ${cls}`}>
-      <span className={`w-1.5 h-1.5 rounded-full ${dot}`} aria-hidden></span>
-      <span className="font-label text-label-md">{children}</span>
-    </span>
+    <div className="flex items-end gap-3 h-44 pt-2">
+      {items.map((i, idx) => (
+        <div key={idx} className="flex-1 flex flex-col items-center gap-2 min-w-0 h-full justify-end">
+          <div className="w-full flex items-end justify-center gap-1 flex-1">
+            <div className="w-3 rounded-t bg-gradient-to-t from-brand-indigo to-brand-violet" style={{ height: `${(i.current_stock / max) * 100}%` }} title={`Stok ${i.current_stock}`} />
+            <div className="w-3 rounded-t bg-light-surface-container-high dark:bg-dark-surface-container-highest" style={{ height: `${(i.min_stock / max) * 100}%` }} title={`Min ${i.min_stock}`} />
+          </div>
+          <span className="font-mono text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate w-full text-center">{i.sku}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function LineChart({ data }: { data: Trend[] }) {
+  if (!data.length) return <p className="font-body text-body-sm text-light-on-surface-variant py-10 text-center">Memuat…</p>;
+  const max = Math.max(...data.map((d) => d.total), 1);
+  const n = data.length;
+  const X = (i: number) => 40 + i * (460 / Math.max(1, n - 1));
+  const Y = (v: number) => 150 - (v / max) * 120;
+  const line = data.map((d, i) => `${X(i)},${Y(d.total)}`).join(" ");
+  const area = `40,150 ${line} ${X(n - 1)},150`;
+  return (
+    <svg viewBox="0 0 520 180" className="w-full h-44" role="img" aria-label="Tren penjualan 30 hari">
+      <defs>
+        <linearGradient id="ln" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stopColor="#4F46E5" /><stop offset="100%" stopColor="#7C3AED" /></linearGradient>
+        <linearGradient id="ar" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#4F46E5" stopOpacity="0.2" /><stop offset="100%" stopColor="#7C3AED" stopOpacity="0" /></linearGradient>
+      </defs>
+      <line x1="40" y1="30" x2="500" y2="30" className="stroke-light-outline-variant dark:stroke-dark-outline-variant" strokeDasharray="3 3" />
+      <line x1="40" y1="90" x2="500" y2="90" className="stroke-light-outline-variant dark:stroke-dark-outline-variant" strokeDasharray="3 3" />
+      <line x1="40" y1="150" x2="500" y2="150" className="stroke-light-outline-variant dark:stroke-dark-outline-variant" />
+      <polygon points={area} fill="url(#ar)" />
+      <polyline points={line} fill="none" stroke="url(#ln)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx={X(n - 1)} cy={Y(data[n - 1].total)} r="4" fill="#7C3AED" />
+      <text x="40" y="170" className="fill-light-on-surface-variant dark:fill-dark-on-surface-variant" fontSize="10">{data[0].date.slice(5)}</text>
+      <text x="470" y="170" className="fill-light-on-surface-variant dark:fill-dark-on-surface-variant" fontSize="10">{data[n - 1].date.slice(5)}</text>
+    </svg>
   );
 }

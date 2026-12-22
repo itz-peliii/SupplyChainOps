@@ -29,74 +29,93 @@ export default function Reports() {
   }
 
   return (
-    <div className="p-6 max-w-[1000px] w-full mx-auto flex flex-col gap-6">
-      <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-6 shadow-sm">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h2 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Laporan Eksekusi</h2>
-            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-1">Ringkasan hasil kerja agent</p>
+    <div className="p-6 max-w-[1440px] w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      {/* Run history */}
+      <aside className="lg:col-span-3 bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-4 shadow-sm flex flex-col gap-3">
+        <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface px-1">Run History</h2>
+        <div className="block p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-brand-indigo dark:border-dark-primary">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-title text-title-sm text-light-primary dark:text-dark-primary">Run terbaru</span>
+            <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Hari ini</span>
           </div>
-          <div className="flex gap-2">
-            <button onClick={() => window.print()} className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-md text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container inline-flex items-center gap-1.5"><span className="material-symbols-outlined text-[18px]" aria-hidden>print</span>Print</button>
-            <button onClick={download} className="px-3 py-2 rounded-md bg-gradient-to-br from-brand-indigo to-brand-violet text-white font-label text-label-md hover:opacity-90 inline-flex items-center gap-1.5"><span className="material-symbols-outlined text-[18px]" aria-hidden>download</span>Download</button>
+          <p className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface mt-1">{pos.length} PO · {totalUnits} unit</p>
+        </div>
+      </aside>
+
+      {/* Report doc */}
+      <section className="lg:col-span-9 flex flex-col gap-6">
+        <div className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <span className="font-mono text-mono-sm text-brand-indigo dark:text-dark-primary font-semibold">EXECUTION REPORT</span>
+            <h2 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface mt-0.5">Automated Restocking &amp; PO Report</h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button onClick={() => window.print()} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-md text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container"><span className="material-symbols-outlined text-[17px]" aria-hidden>print</span>Print</button>
+            <button onClick={download} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-md text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container"><span className="material-symbols-outlined text-[17px]" aria-hidden>download</span>Download</button>
+            <button className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-gradient-to-r from-brand-indigo to-brand-violet text-light-on-primary font-label text-label-md opacity-60 cursor-not-allowed"><span className="material-symbols-outlined text-[17px]" aria-hidden>send</span>Send to Supplier</button>
           </div>
         </div>
-        <div className="mt-4 pt-4 border-t border-light-outline-variant dark:border-dark-outline-variant">
-          <p className="font-body text-body-lg text-light-on-surface dark:text-dark-on-surface">{result.answer}</p>
-          <div className="grid grid-cols-3 gap-4 mt-4">
+
+        <article className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-6 shadow-sm flex flex-col gap-5">
+          <div>
+            <h3 className="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface mb-2">Executive Summary</h3>
+            <p className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface max-w-prose">{result.answer}</p>
+          </div>
+          <div className="grid grid-cols-3 gap-4 pt-4 border-t border-light-outline-variant dark:border-dark-outline-variant">
             <Stat label="Purchase Order" value={`${pos.length}`} />
             <Stat label="Total Unit" value={`${totalUnits}`} />
             <Stat label="Langkah Agent" value={`${result.trace.length}`} />
           </div>
-        </div>
-      </section>
+        </article>
 
-      {pos.map((po, i) => (
-        <section key={i} className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-6 shadow-sm">
-          <div className="flex items-center justify-between gap-3 border-b border-light-outline-variant dark:border-dark-outline-variant pb-3 mb-3">
-            <div>
-              <h3 className="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">Purchase Order</h3>
-              <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{po.po_number} · {po.created_at}</p>
+        {pos.map((po, i) => (
+          <article key={i} className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-6 shadow-sm flex flex-col gap-5">
+            <header className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-light-outline-variant dark:border-dark-outline-variant">
+              <div>
+                <p className="font-mono text-mono-md text-brand-indigo dark:text-dark-primary font-semibold">PURCHASE ORDER · {po.po_number}</p>
+                <h3 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface mt-1">{po.supplier}</h3>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-warning-container text-on-warning-container">
+                <span className="w-1.5 h-1.5 rounded-full bg-warning" aria-hidden></span>
+                <span className="font-label text-label-md">{po.status}</span>
+              </span>
+            </header>
+            <div className="w-full overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant">
+                  <tr>
+                    <th className="px-4 py-2.5 font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">SKU</th>
+                    <th className="px-4 py-2.5 font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Deskripsi</th>
+                    <th className="px-4 py-2.5 text-right font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Qty</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                  {po.items.map((it, j) => (
+                    <tr key={j}>
+                      <td className="px-4 py-3 font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{it.sku}</td>
+                      <td className="px-4 py-3 font-body text-body-md text-light-on-surface dark:text-dark-on-surface">{it.name}</td>
+                      <td className="px-4 py-3 text-right font-body text-body-md tabular-nums font-semibold text-light-on-surface dark:text-dark-on-surface">{it.qty}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-            <span className="font-label text-label-md px-2.5 py-1 rounded-full bg-warning-container text-on-warning-container">{po.status}</span>
-          </div>
-          <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Supplier</p>
-          <p className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface mb-3">{po.supplier}</p>
-          <table className="w-full text-left">
-            <thead>
-              <tr className="border-b border-light-outline-variant dark:border-dark-outline-variant">
-                <th className="py-2 font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">SKU</th>
-                <th className="py-2 font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Produk</th>
-                <th className="py-2 font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-right">Qty</th>
-              </tr>
-            </thead>
-            <tbody>
-              {po.items.map((it, j) => (
-                <tr key={j} className="border-b border-light-outline-variant/50 dark:border-dark-outline-variant/50">
-                  <td className="py-2 font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface">{it.sku}</td>
-                  <td className="py-2 font-body text-body-md text-light-on-surface dark:text-dark-on-surface">{it.name}</td>
-                  <td className="py-2 font-body text-body-md tabular-nums text-right text-light-on-surface dark:text-dark-on-surface">{it.qty}</td>
-                </tr>
-              ))}
-            </tbody>
-            <tfoot>
-              <tr>
-                <td colSpan={2} className="py-2 font-title text-title-sm text-right text-light-on-surface dark:text-dark-on-surface">Total</td>
-                <td className="py-2 font-title text-title-sm tabular-nums text-right text-light-on-surface dark:text-dark-on-surface">{po.total_qty}</td>
-              </tr>
-            </tfoot>
-          </table>
-        </section>
-      ))}
+            <footer className="pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-end gap-6">
+              <span className="font-label text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant">Total Unit</span>
+              <span className="font-headline text-headline-md tabular-nums text-light-on-surface dark:text-dark-on-surface">{po.total_qty}</span>
+            </footer>
+          </article>
+        ))}
+      </section>
     </div>
   );
 }
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="bg-light-surface-container-low dark:bg-dark-surface-container rounded-md p-3">
+    <div className="p-4 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container">
       <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{label}</p>
-      <p className="font-display text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">{value}</p>
+      <p className="font-headline text-headline-md tabular-nums text-light-on-surface dark:text-dark-on-surface mt-0.5">{value}</p>
     </div>
   );
 }

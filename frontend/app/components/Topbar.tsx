@@ -8,8 +8,6 @@ const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const TITLES: Record<string, string> = {
   "/": "Operational Inventory",
   "/agent": "Agent Workspace",
-  "/trace": "Trace Inspector",
-  "/tools": "Tool Registry",
   "/reports": "Reports",
 };
 

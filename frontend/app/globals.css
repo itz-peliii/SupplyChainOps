@@ -146,3 +146,5 @@
 }
 
 body { font-family: "Plus Jakarta Sans", sans-serif; }
+
+.glow-active { box-shadow: 0 0 0 4px rgba(79,70,229,0.16), 0 8px 20px -4px rgba(124,58,237,0.22); }

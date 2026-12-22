@@ -2,6 +2,7 @@ from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
+from sqlalchemy import func
 
 from database import get_db
 from agent import run_agent
@@ -88,6 +89,50 @@ def update_stock_endpoint(req: StockUpdate, db: Session = Depends(get_db)):
     inv.current_stock = req.current_stock
     db.commit()
     return {"ok": True, "sku": req.sku, "warehouse": req.warehouse, "current_stock": req.current_stock}
+
+
+
+class NewItem(BaseModel):
+    sku: str
+    name: str
+    price: float = 0
+    supplier_id: int
+    warehouse: str
+    current_stock: int
+    min_stock: int
+
+
+@app.get("/suppliers")
+def list_suppliers(db: Session = Depends(get_db)):
+    return [{"id": s.id, "name": s.name} for s in db.query(models.Supplier).all()]
+
+
+@app.post("/products")
+def create_product(req: NewItem, db: Session = Depends(get_db)):
+    product = db.query(models.Product).filter(models.Product.sku == req.sku).first()
+    if not product:
+        product = models.Product(sku=req.sku, name=req.name, price=req.price, supplier_id=req.supplier_id)
+        db.add(product); db.commit(); db.refresh(product)
+    exists = (db.query(models.Inventory)
+              .filter(models.Inventory.product_id == product.id,
+                      models.Inventory.warehouse == req.warehouse).first())
+    if exists:
+        return {"error": f"{req.sku} sudah ada di gudang {req.warehouse}"}
+    db.add(models.Inventory(product_id=product.id, warehouse=req.warehouse,
+                            current_stock=req.current_stock, min_stock=req.min_stock))
+    db.commit()
+    return {"ok": True, "sku": req.sku, "warehouse": req.warehouse}
+
+
+@app.get("/sales/trend")
+def sales_trend(days: int = 30, db: Session = Depends(get_db)):
+    from datetime import date, timedelta
+    since = date.today() - timedelta(days=days - 1)
+    rows = (db.query(models.Sale.sold_at, func.sum(models.Sale.qty))
+            .filter(models.Sale.sold_at >= since)
+            .group_by(models.Sale.sold_at)
+            .order_by(models.Sale.sold_at).all())
+    return [{"date": str(d), "total": int(t)} for d, t in rows]
 
 # ---------- Endpoint AGENT (inti Fase 7) ----------
 @app.post("/run-task")

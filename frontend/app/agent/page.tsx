@@ -1,106 +1,145 @@
 "use client";
 
 import Link from "next/link";
+import { Fragment, useEffect, useState } from "react";
 import { useAgent } from "../components/AgentContext";
 
 const EXAMPLES = [
-  "Analisis stok di bawah minimum di gudang Surabaya, hitung restock dari rata-rata penjualan 30 hari, lalu buat draf Purchase Order.",
-  "Cek barang yang menipis di gudang Jakarta dan hitung jumlah restock-nya.",
-  "Tampilkan semua barang yang stoknya di bawah minimum.",
+  ["Audit stok Surabaya & PO urgen", "Analisis stok di bawah minimum di gudang Surabaya, hitung restock dari rata-rata penjualan 30 hari, lalu buat draf Purchase Order."],
+  ["Cek gudang Jakarta", "Cek barang yang menipis di gudang Jakarta dan hitung jumlah restock-nya."],
+  ["Semua stok menipis", "Tampilkan semua barang yang stoknya di bawah minimum."],
 ];
-const FLOW = ["User Input", "Harness", "LLM Reasoning", "Tool Selection", "Tool Execution", "Observation", "Final Output"];
-const STATUS = {
-  idle: { label: "Idle", cls: "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant", dot: "bg-light-outline" },
-  running: { label: "Running", cls: "bg-warning-container text-on-warning-container", dot: "bg-warning animate-pulse" },
-  completed: { label: "Completed", cls: "bg-success-container text-on-success-container", dot: "bg-success" },
-  error: { label: "Error", cls: "bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container", dot: "bg-light-error" },
-} as const;
+const NODES = [
+  { label: "User Input", icon: "person" },
+  { label: "Harness", icon: "settings_suggest" },
+  { label: "LLM Reasoning", icon: "psychology" },
+  { label: "Tool Selection", icon: "handyman" },
+  { label: "Tool Execution", icon: "bolt" },
+  { label: "Observation", icon: "visibility" },
+  { label: "Final Output", icon: "task_alt" },
+];
 
 export default function AgentWorkspace() {
   const { command, setCommand, loading, error, result, status, runAgent } = useAgent();
-  const s = STATUS[status];
-  const nodeCls =
-    status === "running" ? "bg-brand-indigo/10 border-brand-indigo text-brand-indigo animate-pulse"
-    : status === "completed" ? "bg-brand-indigo text-white border-brand-indigo"
-    : "bg-light-surface-container-low dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant";
+  const [activeNode, setActiveNode] = useState(-1);
+
+  useEffect(() => {
+    if (status !== "running") { setActiveNode(-1); return; }
+    let i = 0; setActiveNode(0);
+    const t = setInterval(() => { i = (i + 1) % NODES.length; setActiveNode(i); }, 320);
+    return () => clearInterval(t);
+  }, [status]);
+
+  const pill = (on: boolean, extra: string) =>
+    `inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-label text-label-md ${on ? extra + " font-semibold" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`;
 
   return (
     <div className="p-6 max-w-[1440px] w-full mx-auto flex flex-col gap-6">
-      <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm">
-        <div className="flex items-center justify-between gap-3 mb-3">
-          <h2 className="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">Perintah Operasional</h2>
-          <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ${s.cls}`}>
-            <span className={`w-2 h-2 rounded-full ${s.dot}`} aria-hidden></span>
-            <span className="font-label text-label-md">{s.label}</span>
-          </span>
+      {/* Command card */}
+      <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-6 shadow-sm flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">Autonomous Restocking Agent</h2>
+            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Perintahkan harness untuk cek stok, hitung restock, dan buat draf PO.</p>
+          </div>
+          <div className="flex items-center gap-1 bg-light-surface-container-low dark:bg-dark-surface-container p-1 rounded-full border border-light-outline-variant dark:border-dark-outline-variant">
+            <span className={pill(status === "idle", "text-light-on-surface dark:text-dark-on-surface")}><span className="w-2 h-2 rounded-full bg-light-outline dark:bg-dark-outline"></span>Idle</span>
+            <span className={pill(status === "running", "bg-gradient-to-r from-brand-indigo to-brand-violet text-light-on-primary")}><span className={`material-symbols-outlined text-[14px] ${status === "running" ? "animate-spin" : ""}`} aria-hidden>progress_activity</span>Running</span>
+            <span className={pill(status === "completed", "bg-success-container text-on-success-container")}><span className="material-symbols-outlined text-[15px]" aria-hidden>check_circle</span>Completed</span>
+          </div>
         </div>
-        <textarea value={command} onChange={(e) => setCommand(e.target.value)} rows={3}
-          className="w-full border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-3 bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface font-body text-body-md focus:outline-none focus:ring-2 focus:ring-brand-indigo resize-none" />
-        <div className="flex flex-wrap gap-2 mt-3">
-          {EXAMPLES.map((ex, i) => (
-            <button key={i} onClick={() => setCommand(ex)} className="font-label text-label-md px-3 py-1.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container-high">Contoh {i + 1}</button>
-          ))}
+
+        <textarea value={command} onChange={(e) => setCommand(e.target.value)} rows={3} className="w-full p-4 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-lg focus:outline-none focus:ring-2 focus:ring-brand-indigo resize-none" />
+
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Contoh:</span>
+            {EXAMPLES.map(([label, text], i) => (
+              <button key={i} onClick={() => setCommand(text)} className="px-3 py-1.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-md hover:border-brand-indigo transition-colors">{label}</button>
+            ))}
+          </div>
+          <button onClick={runAgent} disabled={loading} className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-md bg-gradient-to-r from-brand-indigo to-brand-violet text-light-on-primary glow-active hover:opacity-95 disabled:opacity-50 transition-opacity">
+            <span className={`material-symbols-outlined text-[18px] ${loading ? "animate-spin" : ""}`} aria-hidden>{loading ? "progress_activity" : "play_arrow"}</span>
+            <span className="font-label text-label-lg">{loading ? "Menjalankan…" : "Run Agent"}</span>
+          </button>
         </div>
-        <button onClick={runAgent} disabled={loading}
-          className="mt-4 inline-flex items-center gap-2 px-5 py-2.5 rounded-md bg-gradient-to-br from-brand-indigo to-brand-violet text-white font-label text-label-lg hover:opacity-90 disabled:opacity-50">
-          <span className={`material-symbols-outlined text-[20px] ${loading ? "animate-spin" : ""}`} aria-hidden>{loading ? "progress_activity" : "play_arrow"}</span>
-          {loading ? "Agent sedang bekerja…" : "Jalankan Agent"}
-        </button>
-        {loading && <p className="mt-3 font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Memanggil LLM &amp; tools, bisa 15–60 detik…</p>}
-        {error && <p className="mt-3 font-body text-body-sm text-light-error dark:text-dark-error">⚠️ {error}</p>}
+        {error && <p className="font-body text-body-sm text-light-error dark:text-dark-error">⚠️ {error}</p>}
       </section>
 
-      <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm">
-        <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface mb-4">Alur Eksekusi Agent</h2>
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
-          {FLOW.map((n, i) => (
-            <div key={n} className="flex items-center gap-2 shrink-0">
-              <div className={`px-3 py-2 rounded-md border font-label text-label-md whitespace-nowrap transition ${nodeCls}`}>{n}</div>
-              {i < FLOW.length - 1 && <span className="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden>arrow_forward</span>}
+      {/* Pipeline */}
+      <section className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm flex flex-col gap-4">
+        <div className="flex items-center justify-between gap-2">
+            <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Live Harness Pipeline</h2>
+            <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {result ? `${result.trace.length} langkah dieksekusi` : "Menunggu perintah"}
+            </span>
+        </div>
+        <div className="overflow-x-auto pb-2">
+            <div className="flex items-center gap-2 min-w-[920px]">
+                {NODES.map((n, i) => (
+                    <Fragment key={n.label}>
+                    <div className={`flex-1 basis-0 p-3 rounded-md text-center transition ${i === activeNode ? "bg-gradient-to-br from-brand-indigo to-brand-violet text-light-on-primary glow-active" : "bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface"}`}>
+                        <span className="material-symbols-outlined text-[20px] mb-1 block" aria-hidden>{n.icon}</span>
+                        <p className="font-label text-label-md">{n.label}</p>
+                    </div>
+                    {i < NODES.length - 1 && <span className="material-symbols-outlined text-[18px] text-light-outline dark:text-dark-outline shrink-0" aria-hidden>arrow_forward</span>}
+                    </Fragment>
+                ))}
             </div>
-          ))}
+          <div className="mt-2 flex items-center justify-center gap-2 text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <span className="material-symbols-outlined text-[16px] text-brand-indigo dark:text-dark-primary" aria-hidden>replay</span>
+            <span className="font-mono text-mono-sm">Loop back: Observation → LLM Reasoning sampai semua PO selesai</span>
+          </div>
         </div>
       </section>
 
+      {/* Results */}
       {result && (
-        <>
-          <section className="bg-success-container/40 dark:bg-dark-surface-container border border-success/40 dark:border-dark-outline-variant rounded-lg p-5">
-            <div className="flex items-center justify-between gap-3 mb-2">
-              <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Jawaban Akhir</h2>
-              <Link href="/trace" className="font-label text-label-md text-brand-indigo dark:text-dark-primary hover:underline">Lihat Trace →</Link>
-            </div>
-            <p className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">{result.answer}</p>
-          </section>
+        <section className="flex flex-col gap-5">
+          <article className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-6 shadow-sm flex flex-col gap-3">
+            <header className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="material-symbols-outlined text-[22px] text-brand-indigo dark:text-dark-primary" aria-hidden>auto_awesome</span>
+                <h2 className="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">Final Agent Summary</h2>
+              </div>
+              <Link href="/trace" className="font-label text-label-md text-light-primary dark:text-dark-primary hover:underline">Inspect trace →</Link>
+            </header>
+            <p className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface max-w-prose">{result.answer}</p>
+          </article>
 
           {result.purchase_orders?.length > 0 && (
-            <section>
-              <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface mb-3">Draf Purchase Order</h2>
-              <div className="grid gap-4 md:grid-cols-2">
-                {result.purchase_orders.map((po, i) => (
-                  <article key={i} className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-4 shadow-sm">
-                    <div className="flex justify-between items-center mb-2">
-                      <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{po.po_number}</span>
-                      <span className="font-label text-label-sm px-2 py-0.5 rounded-full bg-warning-container text-on-warning-container">{po.status}</span>
-                    </div>
-                    <p className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">{po.supplier}</p>
-                    <ul className="mt-2 flex flex-col gap-1">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
+              {result.purchase_orders.map((po, i) => (
+                <article key={i} className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm flex flex-col justify-between gap-4">
+                  <div className="flex flex-col gap-3">
+                    <header className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-mono text-mono-md text-brand-indigo dark:text-dark-primary font-semibold">{po.po_number}</p>
+                        <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface mt-0.5">{po.supplier}</h3>
+                      </div>
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-warning-container text-on-warning-container">
+                        <span className="w-1.5 h-1.5 rounded-full bg-warning" aria-hidden></span>
+                        <span className="font-label text-label-md">{po.status}</span>
+                      </span>
+                    </header>
+                    <div className="border-t border-light-outline-variant dark:border-dark-outline-variant pt-3 flex flex-col gap-2">
                       {po.items.map((it, j) => (
-                        <li key={j} className="flex justify-between font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                          <span>{it.name} <span className="font-mono text-mono-sm">{it.sku}</span></span>
-                          <span className="font-medium text-light-on-surface dark:text-dark-on-surface">{it.qty}</span>
-                        </li>
+                        <div key={j} className="flex items-center justify-between text-body-sm">
+                          <span className="text-light-on-surface dark:text-dark-on-surface"><span className="font-mono text-light-on-surface-variant dark:text-dark-on-surface-variant">{it.sku}</span> · {it.name}</span>
+                          <span className="font-mono tabular-nums text-light-on-surface dark:text-dark-on-surface">×{it.qty}</span>
+                        </div>
                       ))}
-                    </ul>
-                    <div className="mt-2 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant flex justify-between font-body text-body-md">
-                      <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">Total</span>
-                      <span className="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface">{po.total_qty} unit</span>
                     </div>
-                  </article>
-                ))}
-              </div>
-            </section>
+                  </div>
+                  <footer className="pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between">
+                    <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Total</span>
+                    <span className="font-headline text-title-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">{po.total_qty} unit</span>
+                  </footer>
+                </article>
+              ))}
+            </div>
           )}
-        </>
+        </section>
       )}
     </div>
   );

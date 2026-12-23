@@ -1,7 +1,7 @@
 import json
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from pydantic import BaseModel
 
@@ -22,6 +22,8 @@ class ToolDefinition:
     input_model: type[BaseModel]
     handler: Callable[..., Any]
     read_only: bool
+    requires_approval: bool = False
+    approval_details: Callable[[Mapping[str, Any]], dict] | None = None
 
 
 TOOL_REGISTRY = (
@@ -55,10 +57,14 @@ TOOL_REGISTRY = (
     ),
     ToolDefinition(
         name="update_stock",
-        description="Ubah jumlah stok barang di satu gudang.",
+        description="Minta persetujuan untuk mengubah stok barang di satu gudang.",
         input_model=UpdateStockInput,
         handler=tools.update_stock,
         read_only=False,
+        requires_approval=True,
+        approval_details=lambda action_input: tools.get_stock_snapshot(
+            action_input["sku"], action_input["warehouse"]
+        ),
     ),
 )
 

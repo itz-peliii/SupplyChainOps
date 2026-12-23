@@ -4,9 +4,8 @@
 
 SupplyChainOps adalah aplikasi web yang membantu manajer gudang mengotomatiskan
 pemantauan stok dan perencanaan pengadaan. Pengguna memberi satu perintah dalam
-bahasa biasa, lalu AI Agent memecahnya menjadi beberapa langkah, memanggil tool
-(query database, hitung logistik, buat Purchase Order), dan menghasilkan jawaban +
-draf PO beserta jejak langkahnya.
+bahasa biasa, lalu harness meminta keputusan JSON dari LLM, menjalankan tool
+yang tervalidasi, dan menghasilkan jawaban, trace, serta draf PO.
 
 ---
 
@@ -14,10 +13,16 @@ draf PO beserta jejak langkahnya.
 
 | Komponen | Peran |
 |----------|-------|
-| **LLM**     | Mengambil keputusan: tool mana yang dipanggil + argumennya (Gemini) |
-| **Harness** | Mengatur loop eksekusi, batas iterasi, retry, error handling, pencatatan jejak |
-| **Agent**   | Pelaksana multi-langkah (Reason → Act → Observe) |
-| **Tools**   | Database Query, Calculator (restock), Purchase Order |
+| **LLM**     | Menghasilkan satu keputusan JSON untuk langkah berikutnya (Gemini) |
+| **Harness** | Memvalidasi keputusan/input, menjalankan loop (maks. 15 langkah), mengelola status dan trace |
+| **Agent**   | Menyusun prompt dan meminta keputusan berikutnya dari LLM; tidak menjalankan loop |
+| **Tools**   | Database Query, Calculator (restock), Purchase Order, perubahan stok ber-approval |
+
+Retry error sementara LLM berada di `llm.py`: maksimal 4 percobaan total dengan
+waktu tunggu kumulatif maksimal 7 detik. Harness meminta koreksi sekali untuk
+keputusan yang tidak valid dan dapat meminta agent memperbaiki error tool baca;
+error tool tulis, kegagalan database, atau error yang berulang menghentikan run.
+Tool tulis tidak otomatis diulang.
 
 ## Teknologi
 
@@ -51,13 +56,16 @@ SupplyChainOps/
 │   ├── .env.example          # template env (di-commit)
 │   ├── requirements.txt
 │   ├── database.py           # koneksi, session, get_db
-│   ├── models.py             # definisi 5 tabel
+│   ├── models.py             # model database termasuk run approval
 │   ├── seed.py               # isi data contoh
 │   ├── check.py              # verifikasi data
 │   ├── main.py               # server FastAPI + endpoint
-│   ├── tools.py              # 4 tools yang dipakai agent
+│   ├── tools.py              # fungsi bisnis tools
+│   ├── tool_registry.py      # kontrak tool untuk prompt dan dispatch
+│   ├── harness.py            # loop, validasi, status, dan trace
+│   ├── approval_service.py   # persistensi dan keputusan approval stok
 │   ├── llm.py                # koneksi Gemini (ask, ask_json) + retry
-│   ├── agent.py              # ReAct agent loop + harness
+│   ├── agent.py              # prompt dan permintaan keputusan LLM
 │   ├── demo_tools.py         # demo manual tools
 │   ├── demo_llm.py           # demo koneksi LLM
 │   ├── demo_agent.py         # demo agent end-to-end
@@ -88,7 +96,39 @@ SupplyChainOps/
 | `get_sales_average` | Rata-rata penjualan harian N hari terakhir |
 | `calculate_restock` | Hitung safety stock, reorder point, qty pesan (deterministik) |
 | `create_purchase_order` | Susun draf Purchase Order |
-| `update_stock` | Ubah jumlah stok suatu barang di gudang |
+| `update_stock` | Mengajukan perubahan stok yang baru dijalankan setelah approval |
+
+Perubahan stok dari agent disimpan sebagai aksi pending dan hanya dijalankan
+setelah disetujui melalui UI. Endpoint manual `POST /inventory/update` tetap
+tersedia.
+
+### Approval perubahan stok
+
+Jika agent meminta `update_stock`, `POST /run-task` mengembalikan
+`status: "awaiting_approval"`, `run_id`, detail stok lama/baru, dan trace.
+Run serta argumen aksi disimpan di database; browser hanya mengirim keputusan
+`approve` atau `reject`, bukan argumen stok. Persetujuan mengeksekusi argumen
+tersimpan satu kali. Persetujuan ulang ditolak, dan aksi yang belum diputuskan
+kedaluwarsa setelah 15 menit. Jika stok berubah sebelum persetujuan dijalankan,
+aksi gagal dengan error konflik dan stok baru tidak ditimpa.
+
+Run agent menggunakan status `completed`, `failed`, `incomplete`, atau
+`awaiting_approval`. Setelah approval, status terminal juga dapat berupa
+`rejected` atau `expired`. Setiap item trace memakai struktur:
+
+```json
+{
+  "run_id": "id-run",
+  "step": 1,
+  "action": "query_inventory",
+  "input": {"warehouse": "Surabaya"},
+  "observation": [],
+  "status": "ok"
+}
+```
+
+Trace berisi aksi, input, hasil/error, dan status; trace tidak menyimpan
+penalaran internal panjang LLM.
 
 ---
 
@@ -116,9 +156,20 @@ GEMINI_API_KEY=xxx_key_kamu_xxx
 GEMINI_MODEL=gemini-3.5-flash-lite
 ````
 
-Isi database lalu jalankan server:
+Untuk database baru yang belum memiliki data:
 ````bash
 python seed.py
+````
+
+Untuk database lama, buat tabel approval dengan migrasi aditif berikut. Perintah
+ini hanya membuat tabel/index yang belum ada dan tidak menghapus data; jangan
+jalankan `seed.py` untuk migrasi:
+````powershell
+python -c "import pathlib, sqlite3; db=sqlite3.connect('supplychainops.db'); db.executescript(pathlib.Path('migrations/20261224_create_agent_runs.sql').read_text(encoding='utf-8')); db.close()"
+````
+
+Lalu jalankan server:
+````bash
 python -m uvicorn main:app --reload
 ````
 Cek: http://localhost:8000/docs (dokumentasi API interaktif). Hentikan dengan `Ctrl + C`.
@@ -149,6 +200,8 @@ Buka http://localhost:3000 (backend harus nyala di :8000).
 | GET  | `/products` | Daftar semua produk |
 | GET  | `/inventory/low-stock` | Barang di bawah stok minimum |
 | POST | `/run-task` | Jalankan agent (body: `{"command": "..."}`) |
+| GET  | `/runs/{run_id}` | Ambil status run dan aksi approval |
+| POST | `/runs/{run_id}/approval` | Setujui/tolak aksi (body: `{"decision": "approve"}` atau `{"decision": "reject"}`) |
 | GET  | `/logs` | Jejak eksekusi agent terbaru |
 | GET  | `/inventory` | Semua baris stok (untuk dashboard) |
 | POST | `/inventory/update` | Ubah stok satu barang (`{sku, warehouse, current_stock}`) |
@@ -161,7 +214,10 @@ Unit test (dari folder `backend/`, venv aktif):
 ````bash
 python -m pytest -v
 ````
-Menguji `calculate_restock` (deterministik). Harusnya **4 passed**.
+Test menggunakan provider/tool palsu dan database SQLite in-memory, sehingga
+suite tidak memerlukan koneksi Gemini atau mengubah database aplikasi. Test
+mencakup validasi JSON/argumen, pembatasan iterasi, status dan trace error,
+tools baca/kalkulasi, response API, migrasi aditif, dan alur approval.
 
 > Catatan: hanya file `test_*.py` yang dijalankan pytest. File `demo_*.py` adalah
 > skrip coba-coba manual, jalankan dengan `python demo_agent.py`.
@@ -201,7 +257,9 @@ Remove-Item -Recurse -Force frontend\.git
 ## Catatan penting
 
 - **Jangan commit** `venv/`, `*.db`, `.env`, `node_modules/` (sudah diatur di `.gitignore`).
-  Tiap anggota buat venv, `.env`, dan database sendiri (jalankan `seed.py`).
+  Tiap anggota buat venv, `.env`, dan database sendiri. Jalankan `seed.py` hanya
+  untuk mengisi database baru yang kosong; jangan gunakan untuk migrasi atau
+  database yang berisi data.
 - **Kalau menambah paket Python**, perbarui daftar lalu commit:
   ````bash
   pip freeze > requirements.txt

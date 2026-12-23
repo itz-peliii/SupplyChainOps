@@ -7,17 +7,20 @@ from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from agent import get_next_decision
+from approval_service import APPROVAL_TTL, save_pending_run, utc_now
 from database import SessionLocal
 import models
 from llm_errors import LLMError
 from schemas import AgentDecision, FinalActionInput
 from tool_registry import ToolDefinition, TOOLS_BY_NAME
+from tools import StockNotFoundError
 
 
 MAX_ITERATIONS = 15
 MAX_DECISION_ATTEMPTS = 2
 DecisionProvider = Callable[[str, list[dict], str | None], Any]
 StepLogger = Callable[[str, str, int, str, Any, Any, str], None]
+ApprovalSaver = Callable[[str, str, list[dict], dict, Any], None]
 
 
 def run_harness(
@@ -25,6 +28,7 @@ def run_harness(
     decision_provider: DecisionProvider | None = None,
     tool_registry: Mapping[str, ToolDefinition] | None = None,
     step_logger: StepLogger | None = None,
+    approval_saver: ApprovalSaver | None = None,
     max_iter: int = MAX_ITERATIONS,
     run_id: str | None = None,
 ) -> dict:
@@ -41,6 +45,7 @@ def run_harness(
         get_decision = decision_provider
     available_tools = TOOLS_BY_NAME if tool_registry is None else tool_registry
     log_step = _log_execution if step_logger is None else step_logger
+    save_approval = save_pending_run if approval_saver is None else approval_saver
     trace = []
     purchase_orders = []
     recoverable_errors_seen = set()
@@ -71,6 +76,103 @@ def run_harness(
                 "run_id": run_id,
                 "status": "completed",
                 "answer": answer,
+                "purchase_orders": purchase_orders,
+                "trace": trace,
+            }
+
+        if tool_definition.requires_approval:
+            try:
+                approval_snapshot = tool_definition.approval_details(action_input)
+            except StockNotFoundError as exc:
+                error = {
+                    "error_type": "stock_not_found",
+                    "message": str(exc),
+                }
+                _record_step(
+                    run_id, task, step, action, action_input, error, "failed",
+                    trace, log_step,
+                )
+                return _failed_result(run_id, error, purchase_orders, trace)
+            except SQLAlchemyError as exc:
+                error = {
+                    "error_type": "database_error",
+                    "message": (
+                        f"Gagal membaca stok untuk persetujuan "
+                        f"({type(exc).__name__})."
+                    ),
+                }
+                _record_step(
+                    run_id, task, step, action, action_input, error, "failed",
+                    trace, log_step,
+                )
+                return _failed_result(run_id, error, purchase_orders, trace)
+            except Exception as exc:
+                error = {
+                    "error_type": "approval_snapshot_failure",
+                    "message": (
+                        f"Gagal membaca stok untuk persetujuan "
+                        f"({type(exc).__name__})."
+                    ),
+                }
+                _record_step(
+                    run_id, task, step, action, action_input, error, "failed",
+                    trace, log_step,
+                )
+                return _failed_result(run_id, error, purchase_orders, trace)
+
+            expires_at = utc_now() + APPROVAL_TTL
+            approval = {
+                "action": action,
+                "sku": action_input["sku"],
+                "warehouse": action_input["warehouse"],
+                "old_stock": approval_snapshot["current_stock"],
+                "new_stock": action_input["new_stock"],
+                "expires_at": expires_at.isoformat() + "Z",
+            }
+            pending_action = {
+                "action": action,
+                "input": action_input,
+                "details": approval,
+            }
+            observation = {"approval": approval}
+            _record_step(
+                run_id,
+                task,
+                step,
+                action,
+                action_input,
+                observation,
+                "awaiting_approval",
+                trace,
+                log_step,
+            )
+            try:
+                save_approval(
+                    run_id,
+                    task,
+                    trace,
+                    pending_action,
+                    expires_at,
+                )
+            except SQLAlchemyError as exc:
+                error = {
+                    "error_type": "database_error",
+                    "message": (
+                        f"Gagal menyimpan aksi yang menunggu persetujuan "
+                        f"({type(exc).__name__})."
+                    ),
+                }
+                trace[-1]["observation"] = error
+                trace[-1]["status"] = "failed"
+                log_step(
+                    run_id, task, step, action, action_input, error, "failed"
+                )
+                return _failed_result(run_id, error, purchase_orders, trace)
+            return {
+                "run_id": run_id,
+                "status": "awaiting_approval",
+                "answer": "Perubahan stok menunggu persetujuan pengguna.",
+                "approval": approval,
                 "purchase_orders": purchase_orders,
                 "trace": trace,
             }

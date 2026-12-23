@@ -8,7 +8,6 @@ from schemas import (
     FinalActionInput,
     GetSalesAverageInput,
     QueryInventoryInput,
-    UpdateStockInput,
 )
 from tool_registry import TOOL_REGISTRY, format_tools_doc
 
@@ -32,10 +31,6 @@ from tool_registry import TOOL_REGISTRY, format_tools_doc
                 "supplier_name": "Supplier",
                 "items": [{"sku": "A1", "name": "Item", "qty": 0}],
             },
-        ),
-        (
-            UpdateStockInput,
-            {"sku": "A1", "warehouse": "Main", "new_stock": -1},
         ),
         (FinalActionInput, {"answer": "  "}),
     ],

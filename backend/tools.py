@@ -3,6 +3,14 @@ from database import SessionLocal
 import models
 
 
+class StockNotFoundError(LookupError):
+    pass
+
+
+class StockConflictError(RuntimeError):
+    pass
+
+
 def query_inventory(warehouse: str, low_stock_only: bool = True):
     """Ambil data stok di satu gudang. Kalau low_stock_only=True,
     hanya barang yang stoknya di bawah minimum."""
@@ -81,21 +89,87 @@ def create_purchase_order(supplier_name: str, items: list):
         "status": "DRAFT",
     }
 
-def update_stock(sku: str, warehouse: str, new_stock: int):
-    """Ubah jumlah stok suatu barang di satu gudang."""
+
+def get_stock_snapshot(sku: str, warehouse: str):
     db = SessionLocal()
     try:
         product = db.query(models.Product).filter(models.Product.sku == sku).first()
         if not product:
-            return {"error": f"Produk {sku} tidak ditemukan"}
-        inv = (db.query(models.Inventory)
-               .filter(models.Inventory.product_id == product.id,
-                       models.Inventory.warehouse == warehouse).first())
-        if not inv:
-            return {"error": f"Stok {sku} di {warehouse} tidak ditemukan"}
-        old = inv.current_stock
-        inv.current_stock = new_stock
+            raise StockNotFoundError(f"Produk {sku} tidak ditemukan.")
+        inventory = (
+            db.query(models.Inventory)
+            .filter(
+                models.Inventory.product_id == product.id,
+                models.Inventory.warehouse == warehouse,
+            )
+            .first()
+        )
+        if not inventory:
+            raise StockNotFoundError(
+                f"Stok {sku} di gudang {warehouse} tidak ditemukan."
+            )
+        return {
+            "sku": sku,
+            "warehouse": warehouse,
+            "current_stock": inventory.current_stock,
+        }
+    finally:
+        db.close()
+
+
+def update_stock(
+    sku: str,
+    warehouse: str,
+    new_stock: int,
+    expected_current_stock: int,
+):
+    """Apply an approved update only if the stock still matches its snapshot."""
+    db = SessionLocal()
+    try:
+        product = db.query(models.Product).filter(models.Product.sku == sku).first()
+        if not product:
+            raise StockNotFoundError(f"Produk {sku} tidak ditemukan.")
+
+        updated = (
+            db.query(models.Inventory)
+            .filter(
+                models.Inventory.product_id == product.id,
+                models.Inventory.warehouse == warehouse,
+                models.Inventory.current_stock == expected_current_stock,
+            )
+            .update(
+                {models.Inventory.current_stock: new_stock},
+                synchronize_session=False,
+            )
+        )
+        if updated != 1:
+            db.rollback()
+            inventory = (
+                db.query(models.Inventory)
+                .filter(
+                    models.Inventory.product_id == product.id,
+                    models.Inventory.warehouse == warehouse,
+                )
+                .first()
+            )
+            if not inventory:
+                raise StockNotFoundError(
+                    f"Stok {sku} di gudang {warehouse} tidak ditemukan."
+                )
+            raise StockConflictError(
+                f"Stok berubah dari {expected_current_stock} menjadi "
+                f"{inventory.current_stock} sebelum persetujuan dieksekusi."
+            )
+
         db.commit()
-        return {"sku": sku, "warehouse": warehouse, "old_stock": old, "new_stock": new_stock}
+        return {
+            "sku": sku,
+            "warehouse": warehouse,
+            "old_stock": expected_current_stock,
+            "new_stock": new_stock,
+        }
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()

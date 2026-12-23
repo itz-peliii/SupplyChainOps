@@ -60,3 +60,16 @@ class ExecutionLog(Base):
     output_json = Column(Text)       # hasil tool
     status = Column(String, nullable=False, default="ok")
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class AgentRun(Base):
+    __tablename__ = "agent_runs"
+    run_id = Column(String, primary_key=True)
+    task = Column(Text, nullable=False)
+    status = Column(String, nullable=False, index=True)
+    trace_json = Column(Text, nullable=False)
+    pending_action_json = Column(Text)
+    result_json = Column(Text)
+    expires_at = Column(DateTime, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)

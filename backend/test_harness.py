@@ -1,3 +1,4 @@
+import json
 import sys
 from dataclasses import replace
 from types import ModuleType
@@ -13,6 +14,8 @@ from database import Base
 from harness import MAX_ITERATIONS, run_harness
 from llm_errors import TransientLLMError
 from tool_registry import TOOLS_BY_NAME
+import models
+import tools
 
 
 def _registry(handler):
@@ -134,6 +137,87 @@ def test_harness_runs_fake_tool_and_returns_completed_trace():
         "completed",
     ]
     assert all("thought" not in entry for entry in result["trace"])
+
+
+def test_malformed_llm_json_is_rejected_without_running_a_tool():
+    calls = []
+
+    def malformed_response(*_):
+        calls.append(True)
+        raise json.JSONDecodeError("Expecting value", "{", 0)
+
+    result = run_harness(
+        "check stock",
+        decision_provider=malformed_response,
+        tool_registry=_registry(lambda **_: pytest.fail("tool must not run")),
+        step_logger=lambda *_: None,
+    )
+
+    assert result["status"] == "failed"
+    assert result["error_type"] == "validation_error"
+    assert len(calls) == 2
+    assert [entry["status"] for entry in result["trace"]] == [
+        "retrying",
+        "failed",
+    ]
+
+
+def test_read_and_calculation_tools_work_without_gemini(monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    test_session = sessionmaker(bind=engine)
+    monkeypatch.setattr(tools, "SessionLocal", test_session)
+    with test_session() as session:
+        supplier = models.Supplier(name="Supplier")
+        product = models.Product(
+            sku="A1", name="Item", supplier=supplier
+        )
+        session.add(models.Inventory(
+            product=product,
+            warehouse="Main",
+            current_stock=2,
+            min_stock=5,
+        ))
+        session.commit()
+
+    decisions = iter([
+        {
+            "action": "query_inventory",
+            "action_input": {"warehouse": "Main"},
+        },
+        {
+            "action": "calculate_restock",
+            "action_input": {
+                "avg_daily_sales": 2.5,
+                "lead_time_days": 4,
+                "current_stock": 2,
+            },
+        },
+        {"action": "final", "action_input": {"answer": "Restock dihitung."}},
+    ])
+    registry = {
+        "query_inventory": replace(
+            TOOLS_BY_NAME["query_inventory"],
+            handler=tools.query_inventory,
+        ),
+        "calculate_restock": TOOLS_BY_NAME["calculate_restock"],
+    }
+
+    result = run_harness(
+        "read and calculate",
+        decision_provider=lambda *_: next(decisions),
+        tool_registry=registry,
+        step_logger=lambda *_: None,
+    )
+
+    assert result["status"] == "completed"
+    assert result["trace"][0]["observation"][0]["sku"] == "A1"
+    assert result["trace"][1]["observation"] == {
+        "safety_stock": 4,
+        "reorder_point": 14,
+        "qty_to_order": 12,
+    }
+    engine.dispose()
 
 
 def test_harness_reports_incomplete_at_step_limit():
@@ -276,15 +360,14 @@ def test_write_tool_error_is_not_retried():
     result = run_harness(
         "update stock",
         decision_provider=lambda *_: provider_calls.append(True) or {
-            "action": "update_stock",
+            "action": "create_purchase_order",
             "action_input": {
-                "sku": "A1",
-                "warehouse": "Main",
-                "new_stock": 20,
+                "supplier_name": "Supplier",
+                "items": [{"sku": "A1", "name": "Item", "qty": 1}],
             },
         },
         tool_registry=_named_registry(
-            "update_stock",
+            "create_purchase_order",
             lambda **kwargs: tool_calls.append(kwargs) or {
                 "error": "stock not found"
             },
@@ -300,11 +383,10 @@ def test_write_tool_error_is_not_retried():
 
 def test_same_write_action_and_input_is_never_executed_twice():
     decision = {
-        "action": "update_stock",
+        "action": "create_purchase_order",
         "action_input": {
-            "sku": "A1",
-            "warehouse": "Main",
-            "new_stock": 20,
+            "supplier_name": "Supplier",
+            "items": [{"sku": "A1", "name": "Item", "qty": 1}],
         },
     }
     tool_calls = []
@@ -313,7 +395,7 @@ def test_same_write_action_and_input_is_never_executed_twice():
         "update stock",
         decision_provider=lambda *_: decision,
         tool_registry=_named_registry(
-            "update_stock",
+            "create_purchase_order",
             lambda **kwargs: tool_calls.append(kwargs) or {"ok": True},
         ),
         step_logger=lambda *_: None,
@@ -334,7 +416,7 @@ def test_execution_log_persists_run_id_and_failure_status(monkeypatch):
         "run-db-log",
         "update stock",
         1,
-        "update_stock",
+        "manual_stock_update",
         {"sku": "A1"},
         {"error_type": "database_error", "message": "offline"},
         "failed",
@@ -344,3 +426,36 @@ def test_execution_log_persists_run_id_and_failure_status(monkeypatch):
         log = session.query(harness.models.ExecutionLog).one()
         assert log.run_id == "run-db-log"
         assert log.status == "failed"
+
+
+def test_update_stock_waits_for_persistent_approval():
+    definition = replace(
+        TOOLS_BY_NAME["update_stock"],
+        handler=lambda **kwargs: pytest.fail("stok tidak boleh diubah sebelum approval"),
+        approval_details=lambda _: {"current_stock": 4},
+    )
+    saved = []
+    result = run_harness(
+        "update stock",
+        decision_provider=lambda *_: {
+            "action": "update_stock",
+            "action_input": {
+                "sku": "A1",
+                "warehouse": "Main",
+                "new_stock": 20,
+            },
+        },
+        tool_registry={"update_stock": definition},
+        step_logger=lambda *_: None,
+        approval_saver=lambda *args: saved.append(args),
+        run_id="run-pending-approval",
+    )
+
+    assert result["status"] == "awaiting_approval"
+    assert result["run_id"] == "run-pending-approval"
+    assert result["approval"]["old_stock"] == 4
+    assert result["approval"]["new_stock"] == 20
+    assert result["trace"][0]["status"] == "awaiting_approval"
+    assert len(saved) == 1
+    assert saved[0][0] == "run-pending-approval"
+    assert saved[0][3]["input"]["new_stock"] == 20

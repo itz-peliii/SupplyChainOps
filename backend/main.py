@@ -1,12 +1,19 @@
-from fastapi import FastAPI, Depends
+from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func
+from typing import Literal
 
+from approval_service import (
+    ApprovalStateError,
+    get_run_approval,
+    resolve_run_approval,
+)
 from database import get_db
 from harness import run_harness
 import models
+from tool_registry import TOOLS_BY_NAME
 
 app = FastAPI(title="SupplyChainOps API")
 
@@ -21,7 +28,13 @@ app.add_middleware(
 
 # ---------- Model request untuk /run-task ----------
 class TaskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     command: str
+
+
+class ApprovalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["approve", "reject"]
 
 
 # ---------- Endpoint dasar ----------
@@ -139,6 +152,31 @@ def sales_trend(days: int = 30, db: Session = Depends(get_db)):
 def run_task(req: TaskRequest):
     """Jalankan harness agent untuk satu perintah operasional."""
     result = run_harness(req.command)
+    return result
+
+
+@app.get("/runs/{run_id}")
+def get_run_status(run_id: str):
+    try:
+        return get_run_approval(run_id)
+    except ApprovalStateError as exc:
+        raise HTTPException(
+            status_code=exc.status_code, detail=exc.payload
+        ) from exc
+
+
+@app.post("/runs/{run_id}/approval")
+def decide_run_approval(run_id: str, req: ApprovalDecision):
+    try:
+        result = resolve_run_approval(
+            run_id,
+            req.decision,
+            TOOLS_BY_NAME["update_stock"].handler,
+        )
+    except ApprovalStateError as exc:
+        raise HTTPException(
+            status_code=exc.status_code, detail=exc.payload
+        ) from exc
     return result
 
 

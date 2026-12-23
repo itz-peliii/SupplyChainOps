@@ -33,6 +33,10 @@ class InventoryAmbiguityError(OrderServiceError):
     pass
 
 
+class InventoryConflictError(OrderServiceError):
+    pass
+
+
 class InsufficientStockError(OrderServiceError):
     pass
 
@@ -336,10 +340,15 @@ def set_inventory_stock(
     warehouse: str,
     new_stock: int,
     session_factory: SessionFactory | None = None,
+    expected_current_stock: int | None = None,
 ) -> dict:
     sku = _required_text(sku, "sku")
     warehouse = _required_text(warehouse, "warehouse")
     new_stock = _nonnegative_int(new_stock, "new_stock")
+    if expected_current_stock is not None:
+        expected_current_stock = _nonnegative_int(
+            expected_current_stock, "expected_current_stock"
+        )
 
     def adjust(session: Session) -> dict:
         product = _product_by_sku(session, sku)
@@ -349,6 +358,14 @@ def set_inventory_stock(
         if old_stock < 0:
             raise InventoryInvariantError(
                 f"Stok fisik inventory {inventory.id} bernilai negatif."
+            )
+        if (
+            expected_current_stock is not None
+            and old_stock != expected_current_stock
+        ):
+            raise InventoryConflictError(
+                f"Stok berubah dari {expected_current_stock} menjadi "
+                f"{old_stock} sebelum persetujuan dieksekusi."
             )
         reserved_qty = _active_reserved_qty(session, inventory.id)
         if new_stock < reserved_qty:

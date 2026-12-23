@@ -94,25 +94,31 @@ SupplyChainOps/
 
 | Tool | Fungsi |
 |------|--------|
-| `query_inventory` | Ambil data stok per gudang (bisa filter low-stock) |
+| `query_inventory` | Baca stok fisik, reservasi aktif, dan stok tersedia per gudang |
 | `get_sales_average` | Rata-rata penjualan harian N hari terakhir |
 | `calculate_restock` | Hitung safety stock, reorder point, qty pesan (deterministik) |
-| `create_purchase_order` | Susun draf Purchase Order |
-| `update_stock` | Mengajukan perubahan stok yang baru dijalankan setelah approval |
+| `get_customer_order_status` | Baca status order pelanggan beserta itemnya |
+| `get_purchase_order_status` | Baca status PO beserta jumlah yang diterima |
+| `create_customer_order` | Mengajukan pembuatan draft order pelanggan |
+| `create_purchase_order` | Mengajukan pembuatan draft PO |
+| `update_stock` | Mengajukan perubahan stok |
 
-Perubahan stok dari agent disimpan sebagai aksi pending dan hanya dijalankan
-setelah disetujui melalui UI. Endpoint manual `POST /inventory/update` tetap
-tersedia.
+Tool baca dapat dijalankan langsung. Tool tulis `update_stock`,
+`create_customer_order`, dan `create_purchase_order` disimpan sebagai aksi
+pending dan hanya dijalankan setelah disetujui. Seluruh tool tulis memanggil
+fungsi service; agent tidak dapat mengonfirmasi/mengirim/membatalkan order,
+menyetujui/memesan PO, atau mencatat penerimaan barang.
 
-### Approval perubahan stok
+### Approval aksi tulis
 
-Jika agent meminta `update_stock`, `POST /run-task` mengembalikan
-`status: "awaiting_approval"`, `run_id`, detail stok lama/baru, dan trace.
-Run serta argumen aksi disimpan di database; browser hanya mengirim keputusan
-`approve` atau `reject`, bukan argumen stok. Persetujuan mengeksekusi argumen
+Jika agent meminta salah satu tool tulis, `POST /run-task` mengembalikan
+`status: "awaiting_approval"`, `run_id`, detail aksi, dan trace. Run serta
+argumen tervalidasi disimpan di database; browser hanya mengirim keputusan
+`approve` atau `reject`, bukan argumen aksi. Persetujuan mengeksekusi argumen
 tersimpan satu kali. Persetujuan ulang ditolak, dan aksi yang belum diputuskan
-kedaluwarsa setelah 15 menit. Jika stok berubah sebelum persetujuan dijalankan,
-aksi gagal dengan error konflik dan stok baru tidak ditimpa.
+kedaluwarsa setelah 15 menit. Untuk `update_stock`, jika stok berubah sebelum
+persetujuan dijalankan, aksi gagal dengan error konflik dan stok baru tidak
+ditimpa.
 
 Run agent menggunakan status `completed`, `failed`, `incomplete`, atau
 `awaiting_approval`. Setelah approval, status terminal juga dapat berupa

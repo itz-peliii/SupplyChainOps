@@ -27,7 +27,12 @@ def _registry(handler):
 
 
 def _named_registry(name, handler):
-    definition = replace(TOOLS_BY_NAME[name], handler=handler)
+    definition = replace(
+        TOOLS_BY_NAME[name],
+        handler=handler,
+        requires_approval=False,
+        approval_details=None,
+    )
     return {name: definition}
 
 
@@ -353,7 +358,7 @@ def test_repeated_read_error_stops_after_one_agent_correction():
     ]
 
 
-def test_write_tool_error_is_not_retried():
+def test_write_tool_without_approval_is_rejected_before_execution():
     provider_calls = []
     tool_calls = []
 
@@ -362,8 +367,8 @@ def test_write_tool_error_is_not_retried():
         decision_provider=lambda *_: provider_calls.append(True) or {
             "action": "create_purchase_order",
             "action_input": {
-                "supplier_name": "Supplier",
-                "items": [{"sku": "A1", "name": "Item", "qty": 1}],
+                "supplier_id": 1,
+                "items": [{"sku": "A1", "ordered_qty": 1}],
             },
         },
         tool_registry=_named_registry(
@@ -376,34 +381,9 @@ def test_write_tool_error_is_not_retried():
     )
 
     assert result["status"] == "failed"
-    assert result["error_type"] == "tool_failure"
+    assert result["error_type"] == "approval_required"
     assert len(provider_calls) == 1
-    assert len(tool_calls) == 1
-
-
-def test_same_write_action_and_input_is_never_executed_twice():
-    decision = {
-        "action": "create_purchase_order",
-        "action_input": {
-            "supplier_name": "Supplier",
-            "items": [{"sku": "A1", "name": "Item", "qty": 1}],
-        },
-    }
-    tool_calls = []
-
-    result = run_harness(
-        "update stock",
-        decision_provider=lambda *_: decision,
-        tool_registry=_named_registry(
-            "create_purchase_order",
-            lambda **kwargs: tool_calls.append(kwargs) or {"ok": True},
-        ),
-        step_logger=lambda *_: None,
-    )
-
-    assert result["status"] == "failed"
-    assert result["error_type"] == "non_idempotent_write_retry"
-    assert len(tool_calls) == 1
+    assert tool_calls == []
 
 
 def test_execution_log_persists_run_id_and_failure_status(monkeypatch):

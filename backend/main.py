@@ -633,7 +633,7 @@ def decide_run_approval(run_id: str, req: ApprovalDecision):
         result = resolve_run_approval(
             run_id,
             req.decision,
-            TOOLS_BY_NAME["update_stock"].handler,
+            tool_registry=TOOLS_BY_NAME,
         )
     except ApprovalStateError as exc:
         raise HTTPException(

@@ -49,7 +49,6 @@ def run_harness(
     trace = []
     purchase_orders = []
     recoverable_errors_seen = set()
-    write_attempts = set()
 
     for step in range(1, max_iter + 1):
         decision, action_input, tool_definition, error = _get_valid_decision(
@@ -80,9 +79,38 @@ def run_harness(
                 "trace": trace,
             }
 
+        if not tool_definition.read_only and not tool_definition.requires_approval:
+            error = {
+                "error_type": "approval_required",
+                "message": (
+                    f"Tool tulis '{action}' tidak memiliki kontrak approval; "
+                    "aksi tidak dijalankan."
+                ),
+            }
+            _record_step(
+                run_id,
+                task,
+                step,
+                action,
+                action_input,
+                error,
+                "failed",
+                trace,
+                log_step,
+            )
+            return _failed_result(run_id, error, purchase_orders, trace)
+
         if tool_definition.requires_approval:
             try:
+                if tool_definition.approval_details is None:
+                    raise ValueError(
+                        f"Tool '{action}' tidak memiliki pembuat detail approval."
+                    )
                 approval_snapshot = tool_definition.approval_details(action_input)
+                if not isinstance(approval_snapshot, dict):
+                    raise ValueError(
+                        f"Detail approval tool '{action}' harus berupa objek."
+                    )
             except StockNotFoundError as exc:
                 error = {
                     "error_type": "stock_not_found",
@@ -97,7 +125,7 @@ def run_harness(
                 error = {
                     "error_type": "database_error",
                     "message": (
-                        f"Gagal membaca stok untuk persetujuan "
+                        f"Gagal menyiapkan approval untuk tool '{action}' "
                         f"({type(exc).__name__})."
                     ),
                 }
@@ -110,8 +138,8 @@ def run_harness(
                 error = {
                     "error_type": "approval_snapshot_failure",
                     "message": (
-                        f"Gagal membaca stok untuk persetujuan "
-                        f"({type(exc).__name__})."
+                        f"Gagal menyiapkan detail approval untuk tool "
+                        f"'{action}' ({type(exc).__name__})."
                     ),
                 }
                 _record_step(
@@ -122,13 +150,17 @@ def run_harness(
 
             expires_at = utc_now() + APPROVAL_TTL
             approval = {
+                **approval_snapshot,
                 "action": action,
-                "sku": action_input["sku"],
-                "warehouse": action_input["warehouse"],
-                "old_stock": approval_snapshot["current_stock"],
-                "new_stock": action_input["new_stock"],
                 "expires_at": expires_at.isoformat() + "Z",
             }
+            if action == "update_stock":
+                approval.setdefault(
+                    "old_stock", approval.get("current_stock")
+                )
+                approval.setdefault("sku", action_input["sku"])
+                approval.setdefault("warehouse", action_input["warehouse"])
+                approval.setdefault("new_stock", action_input["new_stock"])
             pending_action = {
                 "action": action,
                 "input": action_input,
@@ -171,36 +203,11 @@ def run_harness(
             return {
                 "run_id": run_id,
                 "status": "awaiting_approval",
-                "answer": "Perubahan stok menunggu persetujuan pengguna.",
+                "answer": f"Aksi '{action}' menunggu persetujuan pengguna.",
                 "approval": approval,
                 "purchase_orders": purchase_orders,
                 "trace": trace,
             }
-
-        if not tool_definition.read_only:
-            write_key = _action_signature(action, action_input)
-            if write_key in write_attempts:
-                error = {
-                    "error_type": "non_idempotent_write_retry",
-                    "message": (
-                        f"Tool tulis '{action}' dengan input yang sama sudah "
-                        "dijalankan; pengulangan diblokir karena tidak ada "
-                        "mekanisme idempotensi."
-                    ),
-                }
-                _record_step(
-                    run_id,
-                    task,
-                    step,
-                    action,
-                    action_input,
-                    error,
-                    "failed",
-                    trace,
-                    log_step,
-                )
-                return _failed_result(run_id, error, purchase_orders, trace)
-            write_attempts.add(write_key)
 
         try:
             observation = tool_definition.handler(**action_input)

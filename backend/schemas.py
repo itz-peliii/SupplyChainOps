@@ -65,6 +65,29 @@ class CustomerOrderItemInput(StrictInputModel):
     qty: int = Field(ge=1)
 
 
+class CustomerOrderStatusInput(StrictInputModel):
+    order_id: int = Field(ge=1)
+
+
+class PurchaseOrderStatusInput(StrictInputModel):
+    purchase_order_id: int = Field(ge=1)
+
+
+class CustomerOrderDraftInput(StrictInputModel):
+    customer_name: NonEmptyString
+    items: list[CustomerOrderItemInput] = Field(min_length=1)
+
+
+class PurchaseOrderDraftItemInput(StrictInputModel):
+    sku: NonEmptyString
+    ordered_qty: int = Field(ge=1)
+
+
+class PersistentPurchaseOrderInput(StrictInputModel):
+    supplier_id: int = Field(ge=1)
+    items: list[PurchaseOrderDraftItemInput] = Field(min_length=1)
+
+
 class CreateCustomerOrderRequest(StrictInputModel):
     customer_name: NonEmptyString
     items: list[CustomerOrderItemInput] = Field(min_length=1)

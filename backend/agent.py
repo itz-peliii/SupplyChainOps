@@ -15,8 +15,10 @@ ATURAN WAJIB:
 - Jika tugas sudah selesai:
   {{"action": "final", "action_input": {{"answer": "ringkasan untuk pengguna", "purchase_order": <draf PO atau null>}}}}
 - JANGAN mengarang angka; gunakan hasil perhitungan deterministik untuk menentukan jumlah pemesanan.
+- Saat menghitung restock, gunakan `available_stock` dari hasil `query_inventory` sebagai stok saat ini.
 - Gunakan tool yang relevan sesuai kebutuhan dan hasil langkah sebelumnya.
 - Nama argumen harus sama persis dengan dokumentasi tool.
+- Tool yang mengubah data akan berhenti untuk approval; jangan mengklaim draft tersimpan sebelum approval berhasil.
 """
 
 

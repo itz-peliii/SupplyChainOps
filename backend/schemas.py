@@ -165,10 +165,24 @@ class GoodsReceiptItemResponse(BaseModel):
 class GoodsReceiptResponse(BaseModel):
     id: int
     purchase_order_id: int
+    warehouse: str | None
     status: Literal["draft", "posted", "cancelled"]
     received_at: datetime
     created_at: datetime
     items: list[GoodsReceiptItemResponse]
+
+
+class PurchaseOrderDetailResponse(PurchaseOrderResponse):
+    receipts: list[GoodsReceiptResponse] = Field(default_factory=list)
+
+
+class AgentRunHistoryResponse(BaseModel):
+    run_id: str
+    task: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
+    trace_step_count: int
 
 
 class ResourceStatusResponse(BaseModel):

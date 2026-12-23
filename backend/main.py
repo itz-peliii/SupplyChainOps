@@ -1,14 +1,18 @@
+import json
+from datetime import datetime, timezone
+
 from fastapi import FastAPI, Depends, HTTPException, Path, Query
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, joinedload, selectinload
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from typing import Literal
 
 from approval_service import (
     ApprovalStateError,
     get_run_approval,
     resolve_run_approval,
+    utc_now,
 )
 from database import SessionLocal, get_db
 from harness import run_harness
@@ -38,12 +42,14 @@ from schemas import (
     CreateCustomerOrderRequest,
     CreateGoodsReceiptRequest,
     CreatePurchaseOrderRequest,
+    AgentRunHistoryResponse,
     CustomerOrderResponse,
     GoodsReceiptResponse,
     InventoryAvailabilityResponse,
     InventoryStockUpdateRequest,
     InventoryStockUpdateResponse,
     PostGoodsReceiptRequest,
+    PurchaseOrderDetailResponse,
     PurchaseOrderResponse,
     ResourceStatusResponse,
     StockMovementResponse,
@@ -91,6 +97,32 @@ def _call_order_service(operation, *args, **kwargs):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except OrderServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _normalize_utc_datetime(value: datetime | None) -> datetime | None:
+    if value is not None and value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def _apply_created_at_filters(
+    query,
+    model,
+    created_at_from: datetime | None,
+    created_at_to: datetime | None,
+):
+    start = _normalize_utc_datetime(created_at_from)
+    end = _normalize_utc_datetime(created_at_to)
+    if start is not None and end is not None and start > end:
+        raise HTTPException(
+            status_code=422,
+            detail="created_at_from tidak boleh setelah created_at_to.",
+        )
+    if start is not None:
+        query = query.filter(model.created_at >= start)
+    if end is not None:
+        query = query.filter(model.created_at <= end)
+    return query
 
 
 # ---------- Endpoint dasar ----------
@@ -205,6 +237,8 @@ def list_customer_orders(
     status: Literal["draft", "confirmed", "shipped", "cancelled"] | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    created_at_from: datetime | None = None,
+    created_at_to: datetime | None = None,
     db: Session = Depends(get_db),
 ):
     query = db.query(models.CustomerOrder).options(
@@ -212,6 +246,12 @@ def list_customer_orders(
     )
     if status is not None:
         query = query.filter(models.CustomerOrder.status == status)
+    query = _apply_created_at_filters(
+        query,
+        models.CustomerOrder,
+        created_at_from,
+        created_at_to,
+    )
     orders = (
         query.order_by(models.CustomerOrder.id.desc())
         .offset(offset)
@@ -299,6 +339,8 @@ def list_purchase_orders(
     ] | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    created_at_from: datetime | None = None,
+    created_at_to: datetime | None = None,
     db: Session = Depends(get_db),
 ):
     query = db.query(models.PurchaseOrder).options(
@@ -307,6 +349,12 @@ def list_purchase_orders(
     )
     if status is not None:
         query = query.filter(models.PurchaseOrder.status == status)
+    query = _apply_created_at_filters(
+        query,
+        models.PurchaseOrder,
+        created_at_from,
+        created_at_to,
+    )
     purchase_orders = (
         query.order_by(models.PurchaseOrder.id.desc())
         .offset(offset)
@@ -336,7 +384,7 @@ def create_order_for_supplier(
 
 @app.get(
     "/purchase-orders/{purchase_order_id}",
-    response_model=PurchaseOrderResponse,
+    response_model=PurchaseOrderDetailResponse,
 )
 def get_purchase_order(
     purchase_order_id: int = Path(ge=1),
@@ -347,13 +395,20 @@ def get_purchase_order(
         .options(
             joinedload(models.PurchaseOrder.supplier),
             selectinload(models.PurchaseOrder.items),
+            selectinload(models.PurchaseOrder.receipts)
+            .selectinload(models.GoodsReceipt.items)
+            .joinedload(models.GoodsReceiptItem.purchase_order_item),
         )
         .filter(models.PurchaseOrder.id == purchase_order_id)
         .one_or_none()
     )
     if purchase_order is None:
         raise HTTPException(status_code=404, detail="Purchase order tidak ditemukan.")
-    return _purchase_order_response(purchase_order)
+    receipts = list(purchase_order.receipts)
+    warehouses = _receipt_warehouse_map(
+        db, [receipt.id for receipt in receipts]
+    )
+    return _purchase_order_detail_response(purchase_order, warehouses)
 
 
 @app.post(
@@ -412,6 +467,59 @@ def create_order_receipt(
     return {"id": receipt_id, "status": "draft"}
 
 
+@app.get("/goods-receipts", response_model=list[GoodsReceiptResponse])
+def list_goods_receipts(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    warehouse: str | None = Query(default=None, min_length=1),
+    purchase_order_id: int | None = Query(default=None, ge=1),
+    status: Literal["draft", "posted", "cancelled"] | None = None,
+    db: Session = Depends(get_db),
+):
+    query = db.query(models.GoodsReceipt).options(
+        selectinload(models.GoodsReceipt.items).joinedload(
+            models.GoodsReceiptItem.purchase_order_item
+        )
+    )
+    if purchase_order_id is not None:
+        query = query.filter(
+            models.GoodsReceipt.purchase_order_id == purchase_order_id
+        )
+    if status is not None:
+        query = query.filter(models.GoodsReceipt.status == status)
+    normalized_warehouse = warehouse.strip() if warehouse is not None else None
+    if normalized_warehouse:
+        receipt_ids = (
+            db.query(models.GoodsReceiptItem.goods_receipt_id)
+            .join(
+                models.StockMovement,
+                models.StockMovement.goods_receipt_item_id
+                == models.GoodsReceiptItem.id,
+            )
+            .join(
+                models.Inventory,
+                models.Inventory.id == models.StockMovement.inventory_id,
+            )
+            .filter(models.Inventory.warehouse == normalized_warehouse)
+            .distinct()
+        )
+        query = query.filter(models.GoodsReceipt.id.in_(receipt_ids))
+    receipts = (
+        query.order_by(
+            models.GoodsReceipt.created_at.desc(),
+            models.GoodsReceipt.id.desc(),
+        )
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    warehouses = _receipt_warehouse_map(db, [receipt.id for receipt in receipts])
+    return [
+        _goods_receipt_response(receipt, warehouses.get(receipt.id))
+        for receipt in receipts
+    ]
+
+
 @app.get("/goods-receipts/{goods_receipt_id}", response_model=GoodsReceiptResponse)
 def get_goods_receipt(
     goods_receipt_id: int = Path(ge=1),
@@ -429,7 +537,8 @@ def get_goods_receipt(
     )
     if receipt is None:
         raise HTTPException(status_code=404, detail="Goods receipt tidak ditemukan.")
-    return _goods_receipt_response(receipt)
+    warehouses = _receipt_warehouse_map(db, [receipt.id])
+    return _goods_receipt_response(receipt, warehouses.get(receipt.id))
 
 
 @app.post(
@@ -548,10 +657,69 @@ def _purchase_order_response(order: models.PurchaseOrder):
     }
 
 
-def _goods_receipt_response(receipt: models.GoodsReceipt):
+def _receipt_warehouse_map(db: Session, receipt_ids: list[int]) -> dict[int, str]:
+    if not receipt_ids:
+        return {}
+    rows = (
+        db.query(
+            models.GoodsReceiptItem.goods_receipt_id,
+            models.Inventory.warehouse,
+        )
+        .join(
+            models.StockMovement,
+            models.StockMovement.goods_receipt_item_id
+            == models.GoodsReceiptItem.id,
+        )
+        .join(
+            models.Inventory,
+            models.Inventory.id == models.StockMovement.inventory_id,
+        )
+        .filter(models.GoodsReceiptItem.goods_receipt_id.in_(receipt_ids))
+        .distinct()
+        .all()
+    )
+    warehouse_by_receipt: dict[int, set[str]] = {}
+    for receipt_id, warehouse in rows:
+        warehouse_by_receipt.setdefault(receipt_id, set()).add(warehouse)
+    ambiguous = [
+        receipt_id
+        for receipt_id, warehouses in warehouse_by_receipt.items()
+        if len(warehouses) > 1
+    ]
+    if ambiguous:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "Gudang Goods Receipt tidak dapat ditentukan dengan aman untuk "
+                f"receipt: {', '.join(map(str, sorted(ambiguous)))}."
+            ),
+        )
+    return {
+        receipt_id: next(iter(warehouses))
+        for receipt_id, warehouses in warehouse_by_receipt.items()
+    }
+
+
+def _purchase_order_detail_response(
+    order: models.PurchaseOrder,
+    warehouse_by_receipt: dict[int, str],
+):
+    response = _purchase_order_response(order)
+    response["receipts"] = [
+        _goods_receipt_response(receipt, warehouse_by_receipt.get(receipt.id))
+        for receipt in sorted(order.receipts, key=lambda row: row.id)
+    ]
+    return response
+
+
+def _goods_receipt_response(
+    receipt: models.GoodsReceipt,
+    warehouse: str | None = None,
+):
     return {
         "id": receipt.id,
         "purchase_order_id": receipt.purchase_order_id,
+        "warehouse": warehouse,
         "status": receipt.status,
         "received_at": receipt.received_at,
         "created_at": receipt.created_at,
@@ -615,6 +783,93 @@ def run_task(req: TaskRequest):
     """Jalankan harness agent untuk satu perintah operasional."""
     result = run_harness(req.command)
     return result
+
+
+@app.get("/runs", response_model=list[AgentRunHistoryResponse])
+def list_agent_runs(
+    status: Literal[
+        "awaiting_approval",
+        "completed",
+        "failed",
+        "incomplete",
+        "rejected",
+        "expired",
+        "executing",
+    ] | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    created_at_from: datetime | None = None,
+    created_at_to: datetime | None = None,
+    db: Session = Depends(get_db),
+):
+    now = utc_now()
+    query = db.query(models.AgentRun)
+    if status == "expired":
+        query = query.filter(
+            or_(
+                models.AgentRun.status == "expired",
+                and_(
+                    models.AgentRun.status == "awaiting_approval",
+                    models.AgentRun.expires_at.is_not(None),
+                    models.AgentRun.expires_at <= now,
+                ),
+            )
+        )
+    elif status == "awaiting_approval":
+        query = query.filter(
+            models.AgentRun.status == "awaiting_approval",
+            or_(
+                models.AgentRun.expires_at.is_(None),
+                models.AgentRun.expires_at > now,
+            ),
+        )
+    elif status is not None:
+        query = query.filter(models.AgentRun.status == status)
+    query = _apply_created_at_filters(
+        query,
+        models.AgentRun,
+        created_at_from,
+        created_at_to,
+    )
+    runs = (
+        query.order_by(
+            models.AgentRun.created_at.desc(),
+            models.AgentRun.run_id.desc(),
+        )
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    response = []
+    for run in runs:
+        try:
+            trace = json.loads(run.trace_json)
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Trace tersimpan untuk run {run.run_id} tidak valid.",
+            ) from exc
+        if not isinstance(trace, list):
+            raise HTTPException(
+                status_code=500,
+                detail=f"Trace tersimpan untuk run {run.run_id} bukan daftar langkah.",
+            )
+        effective_status = run.status
+        if (
+            run.status == "awaiting_approval"
+            and run.expires_at is not None
+            and run.expires_at <= now
+        ):
+            effective_status = "expired"
+        response.append({
+            "run_id": run.run_id,
+            "task": run.task,
+            "status": effective_status,
+            "created_at": run.created_at,
+            "updated_at": run.updated_at,
+            "trace_step_count": len(trace),
+        })
+    return response
 
 
 @app.get("/runs/{run_id}")

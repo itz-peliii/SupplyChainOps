@@ -143,13 +143,18 @@ def run_task(req: TaskRequest):
 
 
 @app.get("/logs")
-def get_logs(limit: int = 50, db: Session = Depends(get_db)):
+def get_logs(limit: int = 50, run_id: str | None = None,
+             db: Session = Depends(get_db)):
     """Ambil jejak eksekusi terbaru dari tabel execution_logs."""
-    logs = (db.query(models.ExecutionLog)
+    query = db.query(models.ExecutionLog)
+    if run_id:
+        query = query.filter(models.ExecutionLog.run_id == run_id)
+    logs = (query
             .order_by(models.ExecutionLog.id.desc())
             .limit(limit).all())
     return [
-        {"id": l.id, "task": l.task, "step_no": l.step_no,
+        {"id": l.id, "run_id": l.run_id, "status": l.status,
+         "task": l.task, "step_no": l.step_no,
          "tool_name": l.tool_name, "input": l.input_json,
          "output": l.output_json, "created_at": str(l.created_at)}
         for l in logs

@@ -24,6 +24,7 @@ def get_next_decision(
     task: str,
     history: list[dict],
     correction_error: str | None = None,
+    run_id: str | None = None,
 ):
     """Susun prompt untuk langkah berikutnya lalu minta satu keputusan LLM."""
     history_text = (
@@ -43,4 +44,4 @@ def get_next_decision(
 
     from llm import ask_json
 
-    return ask_json(prompt)
+    return ask_json(prompt, run_id=run_id)

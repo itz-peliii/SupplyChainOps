@@ -52,9 +52,11 @@ class Sale(Base):
 class ExecutionLog(Base):
     __tablename__ = "execution_logs"
     id = Column(Integer, primary_key=True, index=True)
+    run_id = Column(String, index=True)
     task = Column(Text)              # perintah asli pengguna
     step_no = Column(Integer)        # langkah ke berapa
     tool_name = Column(String)       # tool apa yang dipanggil
     input_json = Column(Text)        # argumen tool (disimpan sbg teks JSON)
     output_json = Column(Text)       # hasil tool
+    status = Column(String, nullable=False, default="ok")
     created_at = Column(DateTime, default=datetime.utcnow)

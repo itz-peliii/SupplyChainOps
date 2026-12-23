@@ -1,83 +1,213 @@
 import json
 from json import JSONDecodeError
 from typing import Any, Callable, Mapping
+from uuid import uuid4
 
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 
 from agent import get_next_decision
 from database import SessionLocal
 import models
+from llm_errors import LLMError
 from schemas import AgentDecision, FinalActionInput
 from tool_registry import ToolDefinition, TOOLS_BY_NAME
 
 
 MAX_ITERATIONS = 15
 MAX_DECISION_ATTEMPTS = 2
+DecisionProvider = Callable[[str, list[dict], str | None], Any]
+StepLogger = Callable[[str, str, int, str, Any, Any, str], None]
 
 
 def run_harness(
     task: str,
-    decision_provider: Callable[[str, list[dict], str | None], Any] | None = None,
+    decision_provider: DecisionProvider | None = None,
     tool_registry: Mapping[str, ToolDefinition] | None = None,
-    step_logger: Callable[[str, int, str, Any, Any], None] | None = None,
+    step_logger: StepLogger | None = None,
     max_iter: int = MAX_ITERATIONS,
+    run_id: str | None = None,
 ) -> dict:
     if type(max_iter) is not int or not 1 <= max_iter <= MAX_ITERATIONS:
         raise ValueError(f"max_iter harus berada di antara 1 dan {MAX_ITERATIONS}.")
 
-    get_decision = (
-        get_next_decision if decision_provider is None else decision_provider
-    )
+    run_id = run_id or str(uuid4())
+    if decision_provider is None:
+        def get_decision(task, history, correction_error):
+            return get_next_decision(
+                task, history, correction_error, run_id=run_id
+            )
+    else:
+        get_decision = decision_provider
     available_tools = TOOLS_BY_NAME if tool_registry is None else tool_registry
     log_step = _log_execution if step_logger is None else step_logger
     trace = []
     purchase_orders = []
+    recoverable_errors_seen = set()
+    write_attempts = set()
 
     for step in range(1, max_iter + 1):
         decision, action_input, tool_definition, error = _get_valid_decision(
-            task, step, trace, get_decision, available_tools, log_step
+            run_id, task, step, trace, get_decision, available_tools, log_step
         )
-        if error:
-            return {
-                "status": "failed",
-                "error": error,
-                "answer": "Tugas dihentikan karena keputusan agent tidak valid.",
-                "purchase_orders": purchase_orders,
-                "trace": trace,
-            }
+        if error is not None:
+            return _failed_result(run_id, error, purchase_orders, trace)
 
         action = decision.action
         if action == "final":
             answer = action_input["answer"]
-            trace.append({
-                "step": step,
-                "action": action,
-                "input": action_input,
-                "observation": {"answer": answer},
-                "status": "completed",
-            })
-            log_step(task, step, action, action_input, {"answer": answer})
+            _record_step(
+                run_id,
+                task,
+                step,
+                action,
+                action_input,
+                {"answer": answer},
+                "completed",
+                trace,
+                log_step,
+            )
             return {
+                "run_id": run_id,
                 "status": "completed",
                 "answer": answer,
                 "purchase_orders": purchase_orders,
                 "trace": trace,
             }
 
+        if not tool_definition.read_only:
+            write_key = _action_signature(action, action_input)
+            if write_key in write_attempts:
+                error = {
+                    "error_type": "non_idempotent_write_retry",
+                    "message": (
+                        f"Tool tulis '{action}' dengan input yang sama sudah "
+                        "dijalankan; pengulangan diblokir karena tidak ada "
+                        "mekanisme idempotensi."
+                    ),
+                }
+                _record_step(
+                    run_id,
+                    task,
+                    step,
+                    action,
+                    action_input,
+                    error,
+                    "failed",
+                    trace,
+                    log_step,
+                )
+                return _failed_result(run_id, error, purchase_orders, trace)
+            write_attempts.add(write_key)
+
         try:
             observation = tool_definition.handler(**action_input)
+        except SQLAlchemyError as exc:
+            error = {
+                "error_type": "database_error",
+                "message": (
+                    f"Kegagalan database pada tool '{action}' "
+                    f"({type(exc).__name__})."
+                ),
+            }
+            _record_step(
+                run_id,
+                task,
+                step,
+                action,
+                action_input,
+                error,
+                "failed",
+                trace,
+                log_step,
+            )
+            return _failed_result(run_id, error, purchase_orders, trace)
         except Exception as exc:
-            observation = {"error": str(exc)}
+            error = {
+                "error_type": "tool_failure",
+                "message": f"Tool '{action}' gagal ({type(exc).__name__}).",
+            }
+            _record_step(
+                run_id,
+                task,
+                step,
+                action,
+                action_input,
+                error,
+                "failed",
+                trace,
+                log_step,
+            )
+            return _failed_result(run_id, error, purchase_orders, trace)
 
-        step_status = "error" if _has_error(observation) else "ok"
-        trace.append({
-            "step": step,
-            "action": action,
-            "input": action_input,
-            "observation": observation,
-            "status": step_status,
-        })
-        log_step(task, step, action, action_input, observation)
+        if _has_error(observation):
+            error_key = _action_signature(action, action_input, observation)
+            if not tool_definition.read_only:
+                error = {
+                    "error_type": "tool_failure",
+                    "message": (
+                        f"Tool tulis '{action}' mengembalikan error; run "
+                        "dihentikan dan tool tidak diulang."
+                    ),
+                }
+                _record_step(
+                    run_id,
+                    task,
+                    step,
+                    action,
+                    action_input,
+                    {"error": error, "observation": observation},
+                    "failed",
+                    trace,
+                    log_step,
+                )
+                return _failed_result(run_id, error, purchase_orders, trace)
+            if error_key in recoverable_errors_seen:
+                error = {
+                    "error_type": "repeated_tool_error",
+                    "message": (
+                        f"Tool '{action}' mengulangi error yang sama; "
+                        "run dihentikan."
+                    ),
+                }
+                _record_step(
+                    run_id,
+                    task,
+                    step,
+                    action,
+                    action_input,
+                    {"error": error, "observation": observation},
+                    "failed",
+                    trace,
+                    log_step,
+                )
+                return _failed_result(run_id, error, purchase_orders, trace)
+
+            recoverable_errors_seen.add(error_key)
+            _record_step(
+                run_id,
+                task,
+                step,
+                action,
+                action_input,
+                observation,
+                "recoverable_error",
+                trace,
+                log_step,
+            )
+            continue
+
+        _record_step(
+            run_id,
+            task,
+            step,
+            action,
+            action_input,
+            observation,
+            "ok",
+            trace,
+            log_step,
+        )
         if (
             isinstance(observation, dict)
             and observation.get("status") == "DRAFT"
@@ -85,9 +215,26 @@ def run_harness(
         ):
             purchase_orders.append(observation)
 
+    error = {
+        "error_type": "iteration_limit",
+        "message": f"Tugas belum selesai: batas {max_iter} langkah tercapai.",
+    }
+    _record_step(
+        run_id,
+        task,
+        max_iter,
+        "iteration_limit",
+        None,
+        error,
+        "incomplete",
+        trace,
+        log_step,
+    )
     return {
+        "run_id": run_id,
         "status": "incomplete",
-        "error": f"Tugas belum selesai: batas {max_iter} langkah tercapai.",
+        "error_type": error["error_type"],
+        "error": error["message"],
         "answer": "Tugas belum selesai karena batas langkah tercapai.",
         "purchase_orders": purchase_orders,
         "trace": trace,
@@ -95,44 +242,87 @@ def run_harness(
 
 
 def _get_valid_decision(
+    run_id: str,
     task: str,
     step: int,
     trace: list[dict],
-    decision_provider: Callable[[str, list[dict], str | None], Any],
+    decision_provider: DecisionProvider,
     tool_registry: Mapping[str, ToolDefinition],
-    step_logger: Callable[[str, int, str, Any, Any], None],
+    step_logger: StepLogger,
 ):
     correction_error = None
     for attempt in range(MAX_DECISION_ATTEMPTS):
         raw_decision = None
         try:
             raw_decision = decision_provider(task, trace, correction_error)
-            decision = AgentDecision.model_validate(raw_decision)
-            if decision.action == "final":
-                action_input = FinalActionInput.model_validate(
-                    decision.action_input
-                ).model_dump()
-                tool_definition = None
-            else:
-                tool_definition = tool_registry.get(decision.action)
-                if tool_definition is None:
-                    raise ValueError(
-                        f"Aksi tool '{decision.action}' tidak dikenal."
-                    )
-                action_input = tool_definition.input_model.model_validate(
-                    decision.action_input
-                ).model_dump()
-            return decision, action_input, tool_definition, None
-        except ValidationError as exc:
-            correction_error = "; ".join(
-                f"{'.'.join(str(part) for part in error['loc'])}: "
-                f"{error['msg']}"
-                for error in exc.errors()
-            )
         except JSONDecodeError as exc:
             correction_error = f"Respons LLM bukan JSON valid: {exc.msg}"
-        except ValueError as exc:
-            correction_error = str(exc)
+        except LLMError as exc:
+            error = {
+                "error_type": exc.error_type,
+                "message": str(exc),
+                "code": exc.code,
+                "attempts": exc.attempts,
+                "waited_seconds": exc.waited_seconds,
+            }
+            _record_step(
+                run_id,
+                task,
+                step,
+                "llm_request",
+                None,
+                error,
+                "failed",
+                trace,
+                step_logger,
+            )
+            return None, None, None, error
+        except Exception as exc:
+            error = {
+                "error_type": "llm_failure",
+                "message": (
+                    "Permintaan keputusan LLM gagal "
+                    f"({type(exc).__name__})."
+                ),
+            }
+            _record_step(
+                run_id,
+                task,
+                step,
+                "llm_request",
+                None,
+                error,
+                "failed",
+                trace,
+                step_logger,
+            )
+            return None, None, None, error
+        else:
+            try:
+                decision = AgentDecision.model_validate(raw_decision)
+                if decision.action == "final":
+                    action_input = FinalActionInput.model_validate(
+                        decision.action_input
+                    ).model_dump()
+                    tool_definition = None
+                else:
+                    tool_definition = tool_registry.get(decision.action)
+                    if tool_definition is None:
+                        raise ValueError(
+                            f"Aksi tool '{decision.action}' tidak dikenal."
+                        )
+                    action_input = tool_definition.input_model.model_validate(
+                        decision.action_input
+                    ).model_dump()
+                return decision, action_input, tool_definition, None
+            except ValidationError as exc:
+                correction_error = "; ".join(
+                    f"{'.'.join(str(part) for part in error['loc'])}: "
+                    f"{error['msg']}"
+                    for error in exc.errors()
+                )
+            except ValueError as exc:
+                correction_error = str(exc)
 
         raw_action = (
             raw_decision.get("action")
@@ -141,45 +331,104 @@ def _get_valid_decision(
             else "invalid_decision"
         )
         raw_input = (
-            raw_decision.get("action_input")
+            _safe_invalid_input(raw_decision.get("action_input"))
             if isinstance(raw_decision, dict)
             else None
         )
-        status = (
-            "retrying"
-            if attempt < MAX_DECISION_ATTEMPTS - 1
-            else "failed"
+        status = "retrying" if attempt < MAX_DECISION_ATTEMPTS - 1 else "failed"
+        error = {
+            "error_type": "validation_error",
+            "message": correction_error,
+        }
+        _record_step(
+            run_id,
+            task,
+            step,
+            raw_action,
+            raw_input,
+            error,
+            status,
+            trace,
+            step_logger,
         )
-        observation = {"error": correction_error}
-        trace.append({
-            "step": step,
-            "action": raw_action,
-            "input": raw_input,
-            "observation": observation,
-            "status": status,
-        })
-        step_logger(task, step, raw_action, raw_input, observation)
+        if status == "failed":
+            return None, None, None, {
+                "error_type": "validation_error",
+                "message": (
+                    "Keputusan agent tidak valid setelah "
+                    f"{MAX_DECISION_ATTEMPTS} percobaan: {correction_error}"
+                ),
+            }
 
-    return None, None, None, (
-        "Keputusan agent tidak valid setelah "
-        f"{MAX_DECISION_ATTEMPTS} percobaan: {correction_error}"
+    raise RuntimeError("Decision validation loop exited unexpectedly.")
+
+
+def _action_signature(action: str, action_input: Any, error: Any = None) -> str:
+    return json.dumps(
+        [action, action_input, error],
+        ensure_ascii=False,
+        sort_keys=True,
     )
+
+
+def _safe_invalid_input(action_input: Any) -> Any:
+    if isinstance(action_input, dict):
+        return {"provided_fields": sorted(str(key) for key in action_input)}
+    if action_input is None:
+        return None
+    return {"provided_type": type(action_input).__name__}
 
 
 def _has_error(observation: Any) -> bool:
     return isinstance(observation, dict) and "error" in observation
 
 
-def _log_execution(task, step_no, tool_name, input_data, output_data):
-    """Simpan tiap langkah ke tabel execution_logs."""
+def _record_step(
+    run_id: str,
+    task: str,
+    step: int,
+    action: str,
+    action_input: Any,
+    observation: Any,
+    status: str,
+    trace: list[dict],
+    step_logger: StepLogger,
+):
+    trace.append({
+        "run_id": run_id,
+        "step": step,
+        "action": action,
+        "input": action_input,
+        "observation": observation,
+        "status": status,
+    })
+    step_logger(run_id, task, step, action, action_input, observation, status)
+
+
+def _failed_result(run_id, error, purchase_orders, trace):
+    return {
+        "run_id": run_id,
+        "status": "failed",
+        "error_type": error["error_type"],
+        "error": error["message"],
+        "answer": "Tugas gagal sebelum selesai.",
+        "purchase_orders": purchase_orders,
+        "trace": trace,
+    }
+
+
+def _log_execution(run_id, task, step_no, tool_name, input_data, output_data, status):
+    """Simpan setiap langkah beserta run_id dan statusnya."""
     db = SessionLocal()
     try:
         db.add(models.ExecutionLog(
+            run_id=run_id,
             task=task,
             step_no=step_no,
             tool_name=tool_name,
             input_json=json.dumps(input_data, ensure_ascii=False),
             output_json=json.dumps(output_data, ensure_ascii=False),
+            status=status,
         ))
         db.commit()
     finally:

@@ -1,11 +1,11 @@
 import json
-from agent import run_agent
+from harness import run_harness
 
 task = ("Analisis stok yang di bawah minimum di gudang Surabaya, "
         "hitung jumlah restock berdasarkan rata-rata penjualan 30 hari terakhir, "
         "lalu buatkan draf Purchase Order untuk supplier yang sesuai.")
 
-result = run_agent(task)
+result = run_harness(task)
 
 print("=== JAWABAN AKHIR ===")
 print(result["answer"])

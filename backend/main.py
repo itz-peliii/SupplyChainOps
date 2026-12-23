@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 
 from database import get_db
-from agent import run_agent
+from harness import run_harness
 import models
 
 app = FastAPI(title="SupplyChainOps API")
@@ -137,8 +137,8 @@ def sales_trend(days: int = 30, db: Session = Depends(get_db)):
 # ---------- Endpoint AGENT (inti Fase 7) ----------
 @app.post("/run-task")
 def run_task(req: TaskRequest):
-    """Jalankan agent untuk satu perintah operasional."""
-    result = run_agent(req.command)
+    """Jalankan harness agent untuk satu perintah operasional."""
+    result = run_harness(req.command)
     return result
 
 

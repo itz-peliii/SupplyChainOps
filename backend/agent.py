@@ -6,30 +6,8 @@ from pydantic import ValidationError
 from llm import ask_json
 from database import SessionLocal
 import models
-import tools
-from schemas import AgentDecision, FinalActionInput, TOOL_INPUT_MODELS
-
-# --- TOOL REGISTRY: nama action -> fungsi Python ---
-TOOL_REGISTRY = {
-    "query_inventory": tools.query_inventory,
-    "get_sales_average": tools.get_sales_average,
-    "calculate_restock": tools.calculate_restock,
-    "create_purchase_order": tools.create_purchase_order,
-    "update_stock": tools.update_stock,
-}
-
-TOOLS_DOC = """Tools yang tersedia:
-1. query_inventory(warehouse: str, low_stock_only: bool=true)
-   -> daftar stok di gudang; jika low_stock_only true, hanya yang di bawah minimum.
-2. get_sales_average(sku: str, warehouse: str, days: int=30)
-   -> rata-rata penjualan harian suatu barang.
-3. calculate_restock(avg_daily_sales: number, lead_time_days: int, current_stock: int, safety_factor: number=1.5)
-   -> {safety_stock, reorder_point, qty_to_order}.
-4. create_purchase_order(supplier_name: str, items: list of {sku, name, qty})
-   -> draf Purchase Order.
-5. update_stock(sku: str, warehouse: str, new_stock: int)
-   -> ubah jumlah stok suatu barang di satu gudang.
-"""
+from schemas import AgentDecision, FinalActionInput
+from tool_registry import TOOLS_BY_NAME, format_tools_doc
 
 SYSTEM_PROMPT = """Kamu adalah SupplyChainOps Agent, asisten operasional gudang.
 Selesaikan perintah pengguna dengan memanggil tools SATU PER SATU.
@@ -42,8 +20,8 @@ ATURAN WAJIB:
   {{"thought": "alasan singkat", "action": "<nama_tool>", "action_input": {{...}}}}
 - Jika tugas sudah selesai:
   {{"thought": "alasan singkat", "action": "final", "action_input": {{"answer": "ringkasan untuk pengguna", "purchase_order": <draf PO atau null>}}}}
-- JANGAN mengarang angka. Selalu pakai calculate_restock untuk menghitung jumlah pesan.
-- Urutan yang disarankan: query_inventory -> get_sales_average -> calculate_restock -> create_purchase_order.
+- JANGAN mengarang angka; gunakan hasil perhitungan deterministik untuk menentukan jumlah pemesanan.
+- Gunakan tool yang relevan sesuai kebutuhan dan hasil langkah sebelumnya.
 - Nama argumen harus sama persis dengan dokumentasi tool.
 """
 
@@ -55,7 +33,7 @@ def run_agent(task: str, max_iter: int = 15):
 
     for step in range(1, max_iter + 1):
         prompt = (
-            SYSTEM_PROMPT.format(tools_doc=TOOLS_DOC)
+            SYSTEM_PROMPT.format(tools_doc=format_tools_doc())
             + f"\n\nPERINTAH PENGGUNA:\n{task}\n"
             + f"\nLANGKAH SEBELUMNYA:\n{scratchpad or '(belum ada)'}\n"
             + "\nApa JSON tindakan berikutnya?"
@@ -70,11 +48,15 @@ def run_agent(task: str, max_iter: int = 15):
             try:
                 raw_decision = ask_json(decision_prompt)
                 decision = AgentDecision.model_validate(raw_decision)
-                input_model = (
-                    FinalActionInput
-                    if decision.action == "final"
-                    else TOOL_INPUT_MODELS[decision.action]
-                )
+                if decision.action == "final":
+                    input_model = FinalActionInput
+                else:
+                    tool_definition = TOOLS_BY_NAME.get(decision.action)
+                    if tool_definition is None:
+                        raise ValueError(
+                            f"Aksi tool '{decision.action}' tidak dikenal."
+                        )
+                    input_model = tool_definition.input_model
                 action_input = input_model.model_validate(
                     decision.action_input
                 ).model_dump()
@@ -87,6 +69,8 @@ def run_agent(task: str, max_iter: int = 15):
                 )
             except JSONDecodeError as exc:
                 last_error = f"Respons LLM bukan JSON valid: {exc.msg}"
+            except ValueError as exc:
+                last_error = str(exc)
 
             error_output = {"error": last_error}
             trace.append({
@@ -130,13 +114,11 @@ def run_agent(task: str, max_iter: int = 15):
             }
 
         # --- panggil tool ---
-        if action not in TOOL_REGISTRY:
-            observation = {"error": f"Tool '{action}' tidak dikenal."}
-        else:
-            try:
-                observation = TOOL_REGISTRY[action](**action_input)
-            except Exception as e:
-                observation = {"error": str(e)}
+        tool_definition = TOOLS_BY_NAME[action]
+        try:
+            observation = tool_definition.handler(**action_input)
+        except Exception as e:
+            observation = {"error": str(e)}
 
         # kumpulkan PO yang berhasil
         if (action == "create_purchase_order"

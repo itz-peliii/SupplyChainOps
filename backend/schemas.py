@@ -1,4 +1,4 @@
-from typing import Annotated, Literal
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -54,21 +54,5 @@ class FinalActionInput(StrictInputModel):
 
 class AgentDecision(StrictInputModel):
     thought: str = ""
-    action: Literal[
-        "query_inventory",
-        "get_sales_average",
-        "calculate_restock",
-        "create_purchase_order",
-        "update_stock",
-        "final",
-    ]
-    action_input: dict
-
-
-TOOL_INPUT_MODELS = {
-    "query_inventory": QueryInventoryInput,
-    "get_sales_average": GetSalesAverageInput,
-    "calculate_restock": CalculateRestockInput,
-    "create_purchase_order": CreatePurchaseOrderInput,
-    "update_stock": UpdateStockInput,
-}
+    action: NonEmptyString
+    action_input: dict[str, Any]

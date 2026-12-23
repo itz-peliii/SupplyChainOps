@@ -1,5 +1,6 @@
 import importlib
 import sys
+from dataclasses import replace
 from types import ModuleType
 
 import pytest
@@ -14,6 +15,7 @@ from schemas import (
     QueryInventoryInput,
     UpdateStockInput,
 )
+from tool_registry import TOOL_REGISTRY, format_tools_doc
 
 
 @pytest.fixture
@@ -48,11 +50,12 @@ def test_invalid_decisions_do_not_call_tools(agent_module, monkeypatch, decision
     tool_calls = []
     monkeypatch.setattr(agent_module, "ask_json", lambda *_: next(answers))
     monkeypatch.setattr(agent_module, "_log", lambda *_: None)
-    monkeypatch.setitem(
-        agent_module.TOOL_REGISTRY,
-        "query_inventory",
-        lambda **kwargs: tool_calls.append(kwargs),
+    registry = dict(agent_module.TOOLS_BY_NAME)
+    registry["query_inventory"] = replace(
+        registry["query_inventory"],
+        handler=lambda **kwargs: tool_calls.append(kwargs),
     )
+    monkeypatch.setattr(agent_module, "TOOLS_BY_NAME", registry)
 
     result = agent_module.run_agent("check stock")
 
@@ -72,11 +75,12 @@ def test_valid_tool_arguments_are_validated_before_call(agent_module, monkeypatc
     tool_calls = []
     monkeypatch.setattr(agent_module, "ask_json", lambda *_: next(responses))
     monkeypatch.setattr(agent_module, "_log", lambda *_: None)
-    monkeypatch.setitem(
-        agent_module.TOOL_REGISTRY,
-        "query_inventory",
-        lambda **kwargs: tool_calls.append(kwargs) or [],
+    registry = dict(agent_module.TOOLS_BY_NAME)
+    registry["query_inventory"] = replace(
+        registry["query_inventory"],
+        handler=lambda **kwargs: tool_calls.append(kwargs) or [],
     )
+    monkeypatch.setattr(agent_module, "TOOLS_BY_NAME", registry)
 
     result = agent_module.run_agent("check stock")
 
@@ -121,12 +125,9 @@ def test_agent_decision_rejects_missing_action_input():
         AgentDecision.model_validate({"action": "query_inventory"})
 
 
-def test_tool_functions_reject_invalid_values_directly():
-    from tools import create_purchase_order, update_stock
+def test_tool_documentation_is_generated_from_registry():
+    documentation = format_tools_doc()
 
-    with pytest.raises(ValidationError):
-        create_purchase_order(
-            "Supplier", [{"sku": "A1", "name": "Item", "qty": 0}]
-        )
-    with pytest.raises(ValidationError):
-        update_stock("A1", "Main", -1)
+    for definition in TOOL_REGISTRY:
+        assert definition.name in documentation
+        assert definition.description in documentation

@@ -56,10 +56,12 @@ SupplyChainOps/
 │   ├── .env.example          # template env (di-commit)
 │   ├── requirements.txt
 │   ├── database.py           # koneksi, session, get_db
-│   ├── models.py             # model database termasuk run approval
+│   ├── models.py             # model database order, restock, dan approval
 │   ├── seed.py               # isi data contoh
 │   ├── check.py              # verifikasi data
 │   ├── main.py               # server FastAPI + endpoint
+│   ├── migrate.py            # migrasi SQLite idempoten + versi skema
+│   ├── migrations/           # perubahan skema berurutan
 │   ├── tools.py              # fungsi bisnis tools
 │   ├── tool_registry.py      # kontrak tool untuk prompt dan dispatch
 │   ├── harness.py            # loop, validasi, status, dan trace
@@ -156,19 +158,45 @@ GEMINI_API_KEY=xxx_key_kamu_xxx
 GEMINI_MODEL=gemini-3.5-flash-lite
 ````
 
-Untuk database baru yang belum memiliki data:
+Siapkan skema database (baru atau lama) dengan runner migrasi:
 ````bash
+python migrate.py
+````
+
+Runner menyimpan versi terakhir pada `PRAGMA user_version`. Untuk database
+warisan dengan marker `0`, runner memeriksa kolom yang sudah ada sebelum
+menambah kolom; migrasi aman dijalankan ulang dan mempertahankan data. Jika
+skema `agent_runs` yang sudah ada tidak lengkap atau marker versinya tidak
+dikenal, runner berhenti tanpa memperbaikinya secara spekulatif. Jalankan
+migrasi melalui `migrate.py`, bukan dengan mengeksekusi file SQL satu per satu.
+
+Migrasi workflow menambahkan tabel order pelanggan, item order, reservasi,
+purchase order dan itemnya, goods receipt dan itemnya, serta stock movement.
+Stok fisik tetap berada di `inventory.current_stock`; stok tersedia dihitung
+dari stok fisik dikurangi reservasi berstatus `active`. Tidak ada unique
+constraint baru pada tabel `inventory`, dan migrasi ini hanya menyiapkan schema
+workflow. Aturan transaksi order, reservasi, shipment, purchase order,
+penerimaan, dan ledger dijalankan oleh service backend dan tersedia melalui API.
+
+Status order dibatasi ke `draft`, `confirmed`, `shipped`, atau `cancelled`.
+Status purchase order dibatasi ke `draft`, `approved`, `ordered`,
+`partially_received`, `received`, atau `cancelled`; item PO menyimpan jumlah
+dipesan dan diterima dengan constraint jumlah yang valid. Goods receipt
+mendukung beberapa penerimaan per PO, sedangkan stock movement menunjuk ke baris
+inventory tertentu dan dapat merujuk ke item order atau item penerimaan.
+Penerimaan dibuat sebagai draft, lalu diposting dengan gudang tujuan; posting
+ulang receipt yang sama ditolak. `GET /inventory` menampilkan stok fisik,
+reservasi aktif, dan stok tersedia. Penyesuaian manual melalui
+`POST /inventory/update` tidak boleh mengurangi stok di bawah reservasi aktif
+dan mencatat perubahan fisik pada stock movement.
+
+Isi data contoh hanya pada database baru yang kosong:
+````powershell
 python seed.py
 ````
 
-Untuk database lama, buat tabel approval dengan migrasi aditif berikut. Perintah
-ini hanya membuat tabel/index yang belum ada dan tidak menghapus data; jangan
-jalankan `seed.py` untuk migrasi:
-````powershell
-python -c "import pathlib, sqlite3; db=sqlite3.connect('supplychainops.db'); db.executescript(pathlib.Path('migrations/20261224_create_agent_runs.sql').read_text(encoding='utf-8')); db.close()"
-````
-
-Lalu jalankan server:
+Jangan jalankan `seed.py` pada database yang berisi data karena seed menghapus
+dan membuat ulang tabel. Lalu jalankan server:
 ````bash
 python -m uvicorn main:app --reload
 ````
@@ -199,12 +227,29 @@ Buka http://localhost:3000 (backend harus nyala di :8000).
 | GET  | `/health` | Cek status server |
 | GET  | `/products` | Daftar semua produk |
 | GET  | `/inventory/low-stock` | Barang di bawah stok minimum |
+| GET  | `/inventory` | Stok fisik, reservasi aktif, dan stok tersedia |
+| POST | `/inventory/update` | Penyesuaian stok dengan validasi reservasi dan ledger |
+| GET  | `/inventory/movements` | Riwayat pergerakan stok (filter SKU/gudang) |
+| POST | `/orders` | Membuat order pelanggan draft |
+| GET  | `/orders` | Daftar order pelanggan |
+| GET  | `/orders/{order_id}` | Detail order pelanggan |
+| POST | `/orders/{order_id}/confirm` | Konfirmasi dan reservasi stok |
+| POST | `/orders/{order_id}/ship` | Kirim order dan kurangi stok fisik |
+| POST | `/orders/{order_id}/cancel` | Batalkan order dan lepaskan reservasi |
+| POST | `/purchase-orders` | Membuat PO supplier draft |
+| GET  | `/purchase-orders` | Daftar PO |
+| GET  | `/purchase-orders/{purchase_order_id}` | Detail PO |
+| POST | `/purchase-orders/{purchase_order_id}/approve` | Setujui PO draft |
+| POST | `/purchase-orders/{purchase_order_id}/place` | Tandai PO sebagai ordered |
+| POST | `/purchase-orders/{purchase_order_id}/cancel` | Batalkan PO yang masih dapat dibatalkan |
+| POST | `/purchase-orders/{purchase_order_id}/receipts` | Buat draft penerimaan (penuh/parsial) |
+| GET  | `/goods-receipts/{goods_receipt_id}` | Detail penerimaan |
+| POST | `/goods-receipts/{goods_receipt_id}/post` | Posting penerimaan ke gudang |
+| POST | `/goods-receipts/{goods_receipt_id}/cancel` | Batalkan draft penerimaan |
 | POST | `/run-task` | Jalankan agent (body: `{"command": "..."}`) |
 | GET  | `/runs/{run_id}` | Ambil status run dan aksi approval |
 | POST | `/runs/{run_id}/approval` | Setujui/tolak aksi (body: `{"decision": "approve"}` atau `{"decision": "reject"}`) |
 | GET  | `/logs` | Jejak eksekusi agent terbaru |
-| GET  | `/inventory` | Semua baris stok (untuk dashboard) |
-| POST | `/inventory/update` | Ubah stok satu barang (`{sku, warehouse, current_stock}`) |
 
 ---
 
@@ -217,7 +262,8 @@ python -m pytest -v
 Test menggunakan provider/tool palsu dan database SQLite in-memory, sehingga
 suite tidak memerlukan koneksi Gemini atau mengubah database aplikasi. Test
 mencakup validasi JSON/argumen, pembatasan iterasi, status dan trace error,
-tools baca/kalkulasi, response API, migrasi aditif, dan alur approval.
+tools baca/kalkulasi, response API, migrasi aditif, alur approval, order/PO,
+penerimaan parsial, dan konsistensi stok/ledger.
 
 > Catatan: hanya file `test_*.py` yang dijalankan pytest. File `demo_*.py` adalah
 > skrip coba-coba manual, jalankan dengan `python demo_agent.py`.

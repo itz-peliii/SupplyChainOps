@@ -1,4 +1,5 @@
-from typing import Annotated, Any
+from datetime import datetime
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -56,3 +57,134 @@ class AgentDecision(StrictInputModel):
     thought: str = ""
     action: NonEmptyString
     action_input: dict[str, Any]
+
+
+class CustomerOrderItemInput(StrictInputModel):
+    sku: NonEmptyString
+    warehouse: NonEmptyString
+    qty: int = Field(ge=1)
+
+
+class CreateCustomerOrderRequest(StrictInputModel):
+    customer_name: NonEmptyString
+    items: list[CustomerOrderItemInput] = Field(min_length=1)
+
+
+class CustomerOrderItemResponse(BaseModel):
+    id: int
+    sku: str
+    warehouse: str
+    qty: int
+
+
+class CustomerOrderResponse(BaseModel):
+    id: int
+    customer_name: str
+    status: Literal["draft", "confirmed", "shipped", "cancelled"]
+    created_at: datetime
+    updated_at: datetime
+    items: list[CustomerOrderItemResponse]
+
+
+class PurchaseOrderLineInput(StrictInputModel):
+    sku: NonEmptyString
+    ordered_qty: int = Field(ge=1)
+
+
+class CreatePurchaseOrderRequest(StrictInputModel):
+    supplier_id: int = Field(ge=1)
+    items: list[PurchaseOrderLineInput] = Field(min_length=1)
+
+
+class PurchaseOrderItemResponse(BaseModel):
+    id: int
+    sku: str
+    ordered_qty: int
+    received_qty: int
+
+
+class PurchaseOrderResponse(BaseModel):
+    id: int
+    supplier_id: int
+    supplier_name: str | None
+    status: Literal[
+        "draft", "approved", "ordered", "partially_received", "received",
+        "cancelled",
+    ]
+    created_at: datetime
+    updated_at: datetime
+    approved_at: datetime | None
+    ordered_at: datetime | None
+    items: list[PurchaseOrderItemResponse]
+
+
+class GoodsReceiptItemInput(StrictInputModel):
+    purchase_order_item_id: int = Field(ge=1)
+    qty: int = Field(ge=1)
+
+
+class CreateGoodsReceiptRequest(StrictInputModel):
+    items: list[GoodsReceiptItemInput] = Field(min_length=1)
+    received_at: datetime | None = None
+
+
+class PostGoodsReceiptRequest(StrictInputModel):
+    warehouse: NonEmptyString
+
+
+class GoodsReceiptItemResponse(BaseModel):
+    id: int
+    purchase_order_item_id: int
+    sku: str
+    qty: int
+
+
+class GoodsReceiptResponse(BaseModel):
+    id: int
+    purchase_order_id: int
+    status: Literal["draft", "posted", "cancelled"]
+    received_at: datetime
+    created_at: datetime
+    items: list[GoodsReceiptItemResponse]
+
+
+class ResourceStatusResponse(BaseModel):
+    id: int
+    status: str
+
+
+class InventoryStockUpdateRequest(StrictInputModel):
+    sku: NonEmptyString
+    warehouse: NonEmptyString
+    current_stock: int = Field(ge=0)
+
+
+class InventoryStockUpdateResponse(BaseModel):
+    ok: bool
+    sku: str
+    warehouse: str
+    old_stock: int
+    current_stock: int
+
+
+class InventoryAvailabilityResponse(BaseModel):
+    sku: str
+    name: str
+    warehouse: str
+    current_stock: int
+    active_reserved_stock: int
+    available_stock: int
+    min_stock: int
+    supplier: str | None
+
+
+class StockMovementResponse(BaseModel):
+    id: int
+    sku: str
+    warehouse: str
+    quantity: int
+    movement_type: str
+    reason: str
+    order_item_id: int | None
+    goods_receipt_item_id: int | None
+    moved_at: datetime

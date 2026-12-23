@@ -1,6 +1,6 @@
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, Path, Query
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload, selectinload
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func
 from typing import Literal
@@ -10,9 +10,44 @@ from approval_service import (
     get_run_approval,
     resolve_run_approval,
 )
-from database import get_db
+from database import SessionLocal, get_db
 from harness import run_harness
 import models
+from order_service import (
+    InsufficientStockError,
+    InvalidTransitionError,
+    InventoryAmbiguityError,
+    InventoryInvariantError,
+    OrderServiceError,
+    OverReceiptError,
+    RecordNotFoundError,
+    approve_purchase_order,
+    cancel_customer_order,
+    cancel_goods_receipt,
+    cancel_purchase_order,
+    confirm_customer_order,
+    create_customer_order,
+    create_goods_receipt,
+    create_purchase_order,
+    place_purchase_order,
+    post_goods_receipt,
+    set_inventory_stock,
+    ship_customer_order,
+)
+from schemas import (
+    CreateCustomerOrderRequest,
+    CreateGoodsReceiptRequest,
+    CreatePurchaseOrderRequest,
+    CustomerOrderResponse,
+    GoodsReceiptResponse,
+    InventoryAvailabilityResponse,
+    InventoryStockUpdateRequest,
+    InventoryStockUpdateResponse,
+    PostGoodsReceiptRequest,
+    PurchaseOrderResponse,
+    ResourceStatusResponse,
+    StockMovementResponse,
+)
 from tool_registry import TOOLS_BY_NAME
 
 app = FastAPI(title="SupplyChainOps API")
@@ -35,6 +70,27 @@ class TaskRequest(BaseModel):
 class ApprovalDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     decision: Literal["approve", "reject"]
+
+
+def get_order_service_session_factory():
+    return SessionLocal
+
+
+def _call_order_service(operation, *args, **kwargs):
+    try:
+        return operation(*args, **kwargs)
+    except RecordNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (
+        InsufficientStockError,
+        InvalidTransitionError,
+        InventoryAmbiguityError,
+        InventoryInvariantError,
+        OverReceiptError,
+    ) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OrderServiceError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 # ---------- Endpoint dasar ----------
@@ -71,38 +127,444 @@ def low_stock(db: Session = Depends(get_db)):
     ]
     
 @app.get("/inventory")
-def all_inventory(db: Session = Depends(get_db)):
-    rows = (db.query(models.Inventory, models.Product, models.Supplier)
-            .join(models.Product, models.Inventory.product_id == models.Product.id)
-            .join(models.Supplier, models.Product.supplier_id == models.Supplier.id)
-            .all())
+def all_inventory(
+    db: Session = Depends(get_db),
+) -> list[InventoryAvailabilityResponse]:
+    active_reservations = (
+        db.query(
+            models.InventoryReservation.inventory_id.label("inventory_id"),
+            func.sum(models.InventoryReservation.qty).label(
+                "active_reserved_stock"
+            ),
+        )
+        .filter(models.InventoryReservation.status == "active")
+        .group_by(models.InventoryReservation.inventory_id)
+        .subquery()
+    )
+    rows = (
+        db.query(
+            models.Inventory,
+            models.Product,
+            models.Supplier,
+            func.coalesce(
+                active_reservations.c.active_reserved_stock, 0
+            ).label("active_reserved_stock"),
+        )
+        .join(models.Product, models.Inventory.product_id == models.Product.id)
+        .outerjoin(
+            models.Supplier, models.Product.supplier_id == models.Supplier.id
+        )
+        .outerjoin(
+            active_reservations,
+            active_reservations.c.inventory_id == models.Inventory.id,
+        )
+        .order_by(models.Inventory.id)
+        .all()
+    )
     return [
-        {"sku": p.sku, "name": p.name, "warehouse": inv.warehouse,
-         "current_stock": inv.current_stock, "min_stock": inv.min_stock,
-         "supplier": s.name}
-        for inv, p, s in rows
+        {
+            "sku": product.sku,
+            "name": product.name,
+            "warehouse": inventory.warehouse,
+            "current_stock": inventory.current_stock,
+            "active_reserved_stock": int(reserved),
+            "available_stock": inventory.current_stock - int(reserved),
+            "min_stock": inventory.min_stock,
+            "supplier": supplier.name if supplier else None,
+        }
+        for inventory, product, supplier, reserved in rows
     ]
 
-class StockUpdate(BaseModel):
-    sku: str
-    warehouse: str
-    current_stock: int
+
+@app.post(
+    "/inventory/update",
+    response_model=InventoryStockUpdateResponse,
+)
+def update_stock_endpoint(
+    req: InventoryStockUpdateRequest,
+    session_factory=Depends(get_order_service_session_factory),
+):
+    result = _call_order_service(
+        set_inventory_stock,
+        req.sku,
+        req.warehouse,
+        req.current_stock,
+        session_factory,
+    )
+    return {
+        "ok": True,
+        "sku": result["sku"],
+        "warehouse": result["warehouse"],
+        "old_stock": result["old_stock"],
+        "current_stock": result["new_stock"],
+    }
 
 
-@app.post("/inventory/update")
-def update_stock_endpoint(req: StockUpdate, db: Session = Depends(get_db)):
-    product = db.query(models.Product).filter(models.Product.sku == req.sku).first()
-    if not product:
-        return {"error": f"Produk {req.sku} tidak ditemukan"}
-    inv = (db.query(models.Inventory)
-           .filter(models.Inventory.product_id == product.id,
-                   models.Inventory.warehouse == req.warehouse).first())
-    if not inv:
-        return {"error": f"Stok {req.sku} di gudang {req.warehouse} tidak ditemukan"}
-    inv.current_stock = req.current_stock
-    db.commit()
-    return {"ok": True, "sku": req.sku, "warehouse": req.warehouse, "current_stock": req.current_stock}
+@app.get("/orders", response_model=list[CustomerOrderResponse])
+def list_customer_orders(
+    status: Literal["draft", "confirmed", "shipped", "cancelled"] | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    query = db.query(models.CustomerOrder).options(
+        selectinload(models.CustomerOrder.items)
+    )
+    if status is not None:
+        query = query.filter(models.CustomerOrder.status == status)
+    orders = (
+        query.order_by(models.CustomerOrder.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return [_customer_order_response(order) for order in orders]
 
+
+@app.post(
+    "/orders",
+    response_model=ResourceStatusResponse,
+    status_code=201,
+)
+def create_order(
+    req: CreateCustomerOrderRequest,
+    session_factory=Depends(get_order_service_session_factory),
+):
+    order_id = _call_order_service(
+        create_customer_order,
+        req.customer_name,
+        [item.model_dump() for item in req.items],
+        session_factory,
+    )
+    return {"id": order_id, "status": "draft"}
+
+
+@app.get("/orders/{order_id}", response_model=CustomerOrderResponse)
+def get_customer_order(
+    order_id: int = Path(ge=1),
+    db: Session = Depends(get_db),
+):
+    order = (
+        db.query(models.CustomerOrder)
+        .options(selectinload(models.CustomerOrder.items))
+        .filter(models.CustomerOrder.id == order_id)
+        .one_or_none()
+    )
+    if order is None:
+        raise HTTPException(status_code=404, detail="Customer order tidak ditemukan.")
+    return _customer_order_response(order)
+
+
+@app.post(
+    "/orders/{order_id}/confirm",
+    response_model=ResourceStatusResponse,
+)
+def confirm_order(
+    order_id: int = Path(ge=1),
+    session_factory=Depends(get_order_service_session_factory),
+):
+    _call_order_service(confirm_customer_order, order_id, session_factory)
+    return {"id": order_id, "status": "confirmed"}
+
+
+@app.post(
+    "/orders/{order_id}/ship",
+    response_model=ResourceStatusResponse,
+)
+def ship_order(
+    order_id: int = Path(ge=1),
+    session_factory=Depends(get_order_service_session_factory),
+):
+    _call_order_service(ship_customer_order, order_id, session_factory)
+    return {"id": order_id, "status": "shipped"}
+
+
+@app.post(
+    "/orders/{order_id}/cancel",
+    response_model=ResourceStatusResponse,
+)
+def cancel_order(
+    order_id: int = Path(ge=1),
+    session_factory=Depends(get_order_service_session_factory),
+):
+    _call_order_service(cancel_customer_order, order_id, session_factory)
+    return {"id": order_id, "status": "cancelled"}
+
+
+@app.get("/purchase-orders", response_model=list[PurchaseOrderResponse])
+def list_purchase_orders(
+    status: Literal[
+        "draft", "approved", "ordered", "partially_received", "received",
+        "cancelled",
+    ] | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    query = db.query(models.PurchaseOrder).options(
+        joinedload(models.PurchaseOrder.supplier),
+        selectinload(models.PurchaseOrder.items),
+    )
+    if status is not None:
+        query = query.filter(models.PurchaseOrder.status == status)
+    purchase_orders = (
+        query.order_by(models.PurchaseOrder.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return [_purchase_order_response(order) for order in purchase_orders]
+
+
+@app.post(
+    "/purchase-orders",
+    response_model=ResourceStatusResponse,
+    status_code=201,
+)
+def create_order_for_supplier(
+    req: CreatePurchaseOrderRequest,
+    session_factory=Depends(get_order_service_session_factory),
+):
+    purchase_order_id = _call_order_service(
+        create_purchase_order,
+        req.supplier_id,
+        [item.model_dump() for item in req.items],
+        session_factory,
+    )
+    return {"id": purchase_order_id, "status": "draft"}
+
+
+@app.get(
+    "/purchase-orders/{purchase_order_id}",
+    response_model=PurchaseOrderResponse,
+)
+def get_purchase_order(
+    purchase_order_id: int = Path(ge=1),
+    db: Session = Depends(get_db),
+):
+    purchase_order = (
+        db.query(models.PurchaseOrder)
+        .options(
+            joinedload(models.PurchaseOrder.supplier),
+            selectinload(models.PurchaseOrder.items),
+        )
+        .filter(models.PurchaseOrder.id == purchase_order_id)
+        .one_or_none()
+    )
+    if purchase_order is None:
+        raise HTTPException(status_code=404, detail="Purchase order tidak ditemukan.")
+    return _purchase_order_response(purchase_order)
+
+
+@app.post(
+    "/purchase-orders/{purchase_order_id}/approve",
+    response_model=ResourceStatusResponse,
+)
+def approve_order(
+    purchase_order_id: int = Path(ge=1),
+    session_factory=Depends(get_order_service_session_factory),
+):
+    _call_order_service(approve_purchase_order, purchase_order_id, session_factory)
+    return {"id": purchase_order_id, "status": "approved"}
+
+
+@app.post(
+    "/purchase-orders/{purchase_order_id}/place",
+    response_model=ResourceStatusResponse,
+)
+def place_order(
+    purchase_order_id: int = Path(ge=1),
+    session_factory=Depends(get_order_service_session_factory),
+):
+    _call_order_service(place_purchase_order, purchase_order_id, session_factory)
+    return {"id": purchase_order_id, "status": "ordered"}
+
+
+@app.post(
+    "/purchase-orders/{purchase_order_id}/cancel",
+    response_model=ResourceStatusResponse,
+)
+def cancel_order_for_supplier(
+    purchase_order_id: int = Path(ge=1),
+    session_factory=Depends(get_order_service_session_factory),
+):
+    _call_order_service(cancel_purchase_order, purchase_order_id, session_factory)
+    return {"id": purchase_order_id, "status": "cancelled"}
+
+
+@app.post(
+    "/purchase-orders/{purchase_order_id}/receipts",
+    response_model=ResourceStatusResponse,
+    status_code=201,
+)
+def create_order_receipt(
+    req: CreateGoodsReceiptRequest,
+    purchase_order_id: int = Path(ge=1),
+    session_factory=Depends(get_order_service_session_factory),
+):
+    receipt_id = _call_order_service(
+        create_goods_receipt,
+        purchase_order_id,
+        [item.model_dump() for item in req.items],
+        received_at=req.received_at,
+        session_factory=session_factory,
+    )
+    return {"id": receipt_id, "status": "draft"}
+
+
+@app.get("/goods-receipts/{goods_receipt_id}", response_model=GoodsReceiptResponse)
+def get_goods_receipt(
+    goods_receipt_id: int = Path(ge=1),
+    db: Session = Depends(get_db),
+):
+    receipt = (
+        db.query(models.GoodsReceipt)
+        .options(
+            selectinload(models.GoodsReceipt.items).joinedload(
+                models.GoodsReceiptItem.purchase_order_item
+            )
+        )
+        .filter(models.GoodsReceipt.id == goods_receipt_id)
+        .one_or_none()
+    )
+    if receipt is None:
+        raise HTTPException(status_code=404, detail="Goods receipt tidak ditemukan.")
+    return _goods_receipt_response(receipt)
+
+
+@app.post(
+    "/goods-receipts/{goods_receipt_id}/post",
+    response_model=ResourceStatusResponse,
+)
+def post_receipt(
+    req: PostGoodsReceiptRequest,
+    goods_receipt_id: int = Path(ge=1),
+    session_factory=Depends(get_order_service_session_factory),
+):
+    _call_order_service(
+        post_goods_receipt,
+        goods_receipt_id,
+        req.warehouse,
+        session_factory,
+    )
+    return {"id": goods_receipt_id, "status": "posted"}
+
+
+@app.post(
+    "/goods-receipts/{goods_receipt_id}/cancel",
+    response_model=ResourceStatusResponse,
+)
+def cancel_receipt(
+    goods_receipt_id: int = Path(ge=1),
+    session_factory=Depends(get_order_service_session_factory),
+):
+    _call_order_service(cancel_goods_receipt, goods_receipt_id, session_factory)
+    return {"id": goods_receipt_id, "status": "cancelled"}
+
+
+@app.get("/inventory/movements", response_model=list[StockMovementResponse])
+def inventory_movements(
+    sku: str | None = Query(default=None, min_length=1),
+    warehouse: str | None = Query(default=None, min_length=1),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    query = (
+        db.query(models.StockMovement, models.Inventory, models.Product)
+        .join(
+            models.Inventory,
+            models.StockMovement.inventory_id == models.Inventory.id,
+        )
+        .join(models.Product, models.Inventory.product_id == models.Product.id)
+    )
+    if sku is not None:
+        query = query.filter(models.Product.sku == sku.strip())
+    if warehouse is not None:
+        query = query.filter(models.Inventory.warehouse == warehouse.strip())
+    rows = (
+        query.order_by(
+            models.StockMovement.moved_at.desc(),
+            models.StockMovement.id.desc(),
+        )
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return [
+        {
+            "id": movement.id,
+            "sku": product.sku,
+            "warehouse": inventory.warehouse,
+            "quantity": movement.quantity,
+            "movement_type": movement.movement_type,
+            "reason": movement.reason,
+            "order_item_id": movement.order_item_id,
+            "goods_receipt_item_id": movement.goods_receipt_item_id,
+            "moved_at": movement.moved_at,
+        }
+        for movement, inventory, product in rows
+    ]
+
+
+def _customer_order_response(order: models.CustomerOrder):
+    return {
+        "id": order.id,
+        "customer_name": order.customer_name,
+        "status": order.status,
+        "created_at": order.created_at,
+        "updated_at": order.updated_at,
+        "items": [
+            {
+                "id": item.id,
+                "sku": item.sku,
+                "warehouse": item.warehouse,
+                "qty": item.qty,
+            }
+            for item in sorted(order.items, key=lambda row: row.id)
+        ],
+    }
+
+
+def _purchase_order_response(order: models.PurchaseOrder):
+    return {
+        "id": order.id,
+        "supplier_id": order.supplier_id,
+        "supplier_name": order.supplier.name if order.supplier else None,
+        "status": order.status,
+        "created_at": order.created_at,
+        "updated_at": order.updated_at,
+        "approved_at": order.approved_at,
+        "ordered_at": order.ordered_at,
+        "items": [
+            {
+                "id": item.id,
+                "sku": item.sku,
+                "ordered_qty": item.ordered_qty,
+                "received_qty": item.received_qty,
+            }
+            for item in sorted(order.items, key=lambda row: row.id)
+        ],
+    }
+
+
+def _goods_receipt_response(receipt: models.GoodsReceipt):
+    return {
+        "id": receipt.id,
+        "purchase_order_id": receipt.purchase_order_id,
+        "status": receipt.status,
+        "received_at": receipt.received_at,
+        "created_at": receipt.created_at,
+        "items": [
+            {
+                "id": item.id,
+                "purchase_order_item_id": item.purchase_order_item_id,
+                "sku": item.purchase_order_item.sku,
+                "qty": item.qty,
+            }
+            for item in sorted(receipt.items, key=lambda row: row.id)
+        ],
+    }
 
 
 class NewItem(BaseModel):

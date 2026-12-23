@@ -1,8 +1,13 @@
 import json
+from json import JSONDecodeError
+
+from pydantic import ValidationError
+
 from llm import ask_json
 from database import SessionLocal
 import models
 import tools
+from schemas import AgentDecision, FinalActionInput, TOOL_INPUT_MODELS
 
 # --- TOOL REGISTRY: nama action -> fungsi Python ---
 TOOL_REGISTRY = {
@@ -56,10 +61,62 @@ def run_agent(task: str, max_iter: int = 15):
             + "\nApa JSON tindakan berikutnya?"
         )
 
-        decision = ask_json(prompt)
-        thought = decision.get("thought", "")
-        action = decision.get("action", "")
-        action_input = decision.get("action_input", {})
+        decision_prompt = prompt
+        decision = None
+        action_input = None
+        last_error = ""
+        for attempt in range(2):
+            raw_decision = None
+            try:
+                raw_decision = ask_json(decision_prompt)
+                decision = AgentDecision.model_validate(raw_decision)
+                input_model = (
+                    FinalActionInput
+                    if decision.action == "final"
+                    else TOOL_INPUT_MODELS[decision.action]
+                )
+                action_input = input_model.model_validate(
+                    decision.action_input
+                ).model_dump()
+                break
+            except ValidationError as exc:
+                last_error = "; ".join(
+                    f"{'.'.join(str(part) for part in error['loc'])}: "
+                    f"{error['msg']}"
+                    for error in exc.errors()
+                )
+            except JSONDecodeError as exc:
+                last_error = f"Respons LLM bukan JSON valid: {exc.msg}"
+
+            error_output = {"error": last_error}
+            trace.append({
+                "step": step,
+                "action": "invalid_decision",
+                "observation": error_output,
+            })
+            _log(task, step, "invalid_decision", raw_decision, error_output)
+
+            if attempt == 0:
+                decision_prompt = (
+                    prompt
+                    + "\n\nKoreksi keputusan sebelumnya. "
+                    + "Kirim JSON yang valid sesuai format dan schema. "
+                    + f"Kesalahan validasi: {last_error}"
+                )
+            else:
+                return {
+                    "status": "failed",
+                    "error": (
+                        "Keputusan agent tidak valid setelah 2 percobaan: "
+                        f"{last_error}"
+                    ),
+                    "answer": "Tugas dihentikan karena keputusan agent tidak valid.",
+                    "purchase_orders": purchase_orders,
+                    "trace": trace,
+                }
+
+        thought = decision.thought
+        action = decision.action
 
         # --- selesai ---
         if action == "final":

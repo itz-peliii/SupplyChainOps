@@ -1,8 +1,11 @@
+from pathlib import Path
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, declarative_base
 
-# Lokasi file database (akan dibuat otomatis bernama supplychainops.db)
-DATABASE_URL = "sqlite:///./supplychainops.db"
+# Keep the app and migration runner on the same database regardless of cwd.
+DATABASE_PATH = Path(__file__).resolve().parent / "supplychainops.db"
+DATABASE_URL = f"sqlite:///{DATABASE_PATH.as_posix()}"
 
 # "engine" = mesin yang menghubungkan Python ke file SQLite
 engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})

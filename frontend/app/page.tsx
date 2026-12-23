@@ -4,13 +4,52 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-type Inv = { sku: string; name: string; warehouse: string; current_stock: number; min_stock: number; supplier: string };
+type Inv = {
+  sku: string;
+  name: string;
+  warehouse: string;
+  current_stock: number;
+  active_reserved_stock: number;
+  available_stock: number;
+  min_stock: number;
+  supplier: string | null;
+};
 type Product = { id: number; sku: string; name: string; price: number; supplier: string | null };
 type Supplier = { id: number; name: string };
 type Trend = { date: string; total: number };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isInventoryRow(value: unknown): value is Inv {
+  return (
+    isRecord(value) &&
+    typeof value.sku === "string" &&
+    typeof value.name === "string" &&
+    typeof value.warehouse === "string" &&
+    typeof value.current_stock === "number" &&
+    typeof value.active_reserved_stock === "number" &&
+    typeof value.available_stock === "number" &&
+    typeof value.min_stock === "number" &&
+    (typeof value.supplier === "string" || value.supplier === null)
+  );
+}
+
+function inventoryErrorMessage(payload: unknown, status: number): string {
+  if (isRecord(payload)) {
+    if (typeof payload.detail === "string") return payload.detail;
+    if (isRecord(payload.detail) && typeof payload.detail.error === "string") {
+      return payload.detail.error;
+    }
+  }
+  return `Gagal memuat stok dari API (HTTP ${status}).`;
+}
+
 export default function Dashboard() {
   const [inventory, setInventory] = useState<Inv[]>([]);
+  const [inventoryLoading, setInventoryLoading] = useState(true);
+  const [inventoryError, setInventoryError] = useState("");
   const [products, setProducts] = useState<Product[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [trend, setTrend] = useState<Trend[]>([]);
@@ -27,11 +66,32 @@ export default function Dashboard() {
   const [addMsg, setAddMsg] = useState("");
 
   const load = useCallback(() => {
-    fetch(`${API}/inventory`).then((r) => r.json()).then(setInventory).catch(() => {});
+    fetch(`${API}/inventory`)
+      .then(async (response) => {
+        const payload: unknown = await response.json().catch(() => null);
+        if (!response.ok) {
+          throw new Error(inventoryErrorMessage(payload, response.status));
+        }
+        if (!Array.isArray(payload) || !payload.every(isInventoryRow)) {
+          throw new Error("Response stok dari API tidak valid.");
+        }
+        setInventory(payload);
+      })
+      .catch((error: unknown) => {
+        setInventoryError(
+          error instanceof Error ? error.message : "Gagal memuat stok.",
+        );
+      })
+      .finally(() => setInventoryLoading(false));
     fetch(`${API}/products`).then((r) => r.json()).then(setProducts).catch(() => {});
     fetch(`${API}/suppliers`).then((r) => r.json()).then(setSuppliers).catch(() => {});
     fetch(`${API}/sales/trend`).then((r) => r.json()).then(setTrend).catch(() => {});
   }, []);
+  const reload = useCallback(() => {
+    setInventoryLoading(true);
+    setInventoryError("");
+    load();
+  }, [load]);
   useEffect(() => { load(); }, [load]);
 
   const low = inventory.filter((i) => i.current_stock < i.min_stock);
@@ -63,7 +123,7 @@ export default function Dashboard() {
         body: JSON.stringify({ sku, warehouse, current_stock: Number(newStock) }),
       });
       if (!r.ok) throw new Error();
-      setNewStock(""); setSel(""); setSaving("ok"); load();
+      setNewStock(""); setSel(""); setSaving("ok"); reload();
       setTimeout(() => setSaving(""), 2000);
     } catch { setSaving("error"); }
   }
@@ -82,7 +142,7 @@ export default function Dashboard() {
       });
       const d = await r.json();
       if (!r.ok || d.error) throw new Error(d.error || "Gagal menambah barang");
-      setNi(blank); setAdding("ok"); load();
+      setNi(blank); setAdding("ok"); reload();
       setTimeout(() => setAdding(""), 2500);
     } catch (e) {
       setAdding("error"); setAddMsg(e instanceof Error ? e.message : "Gagal");
@@ -137,7 +197,7 @@ export default function Dashboard() {
               <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-highest"></span>Min</span>
             </div>
           </div>
-          <StockBars items={inventory} />
+          <StockBars items={inventory} loading={inventoryLoading} />
         </article>
 
         <article className="bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-5 shadow-sm">
@@ -212,6 +272,21 @@ export default function Dashboard() {
             <input value={q} onChange={(e) => setQ(e.target.value)} type="search" placeholder="Filter SKU / produk..." className={`${inputCls} w-56`} />
           </div>
         </div>
+        {inventoryError && (
+          <div
+            className="mx-5 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md bg-light-error-container dark:bg-dark-error-container p-3 text-light-error dark:text-dark-error"
+            role="alert"
+          >
+            <p className="font-body text-body-sm">{inventoryError}</p>
+            <button
+              onClick={reload}
+              disabled={inventoryLoading}
+              className="rounded-md border border-current px-3 py-1.5 font-label text-label-md disabled:opacity-50"
+            >
+              {inventoryLoading ? "Memuat…" : "Coba lagi"}
+            </button>
+          </div>
+        )}
         <div className="w-full overflow-x-auto">
           <table className="w-full text-left">
             <thead className="bg-light-surface-container-low dark:bg-dark-surface-container-low">
@@ -237,7 +312,7 @@ export default function Dashboard() {
                   </tr>
                 );
               })}
-              {rows.length === 0 && <tr><td colSpan={7} className="px-4 py-8 text-center text-body-sm text-light-on-surface-variant">Tidak ada data.</td></tr>}
+              {rows.length === 0 && <tr><td colSpan={7} className="px-4 py-8 text-center text-body-sm text-light-on-surface-variant">{inventoryLoading ? "Memuat stok…" : inventoryError ? "Stok gagal dimuat." : "Tidak ada data."}</td></tr>}
             </tbody>
           </table>
         </div>
@@ -264,8 +339,8 @@ function Badge({ tone, children }: { tone: "success" | "error"; children: React.
   return <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ${cls}`}><span className={`w-1.5 h-1.5 rounded-full ${dot}`} aria-hidden></span><span className="font-label text-label-md">{children}</span></span>;
 }
 
-function StockBars({ items }: { items: Inv[] }) {
-  if (!items.length) return <p className="font-body text-body-sm text-light-on-surface-variant py-10 text-center">Memuat…</p>;
+function StockBars({ items, loading }: { items: Inv[]; loading: boolean }) {
+  if (!items.length) return <p className="font-body text-body-sm text-light-on-surface-variant py-10 text-center">{loading ? "Memuat stok…" : "Belum ada data stok."}</p>;
   const max = Math.max(...items.map((i) => Math.max(i.current_stock, i.min_stock)), 1);
   return (
     <div className="flex items-end gap-3 h-44 pt-2">
